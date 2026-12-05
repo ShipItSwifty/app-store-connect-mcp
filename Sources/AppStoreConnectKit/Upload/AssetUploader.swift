@@ -32,7 +32,10 @@ public struct AssetUploader: Sendable {
     /// Creates an `AssetUploader`.
     ///
     /// - Parameters:
-    ///   - session: The `URLSession` to use for HTTP requests. Defaults to `.shared`.
+    ///   - session: The `URLSession` to use for HTTP requests. Defaults to `.shared`. On Linux its
+    ///     delegate queue must be serial, as it is for `URLSession.shared` and
+    ///     `URLSession(configuration:)`: with a concurrent one, Foundation can terminate the
+    ///     process when a request is cancelled as it completes. Apple platforms are not affected.
     ///   - retryPolicy: Retry policy for transient failures. Defaults to 3 attempts with exponential backoff.
     public init(
         session: URLSession = .shared,

@@ -88,6 +88,77 @@ private func isCancellation(_ error: (any Error)?) -> Bool {
     (error as? URLError)?.code == .cancelled
 }
 
+/// Runs each of `deliveries` on its own thread, releasing them together once every thread has
+/// started, and leaves `finished` once per delivery as it returns.
+private func deliverConcurrently(_ deliveries: [@Sendable () -> Void], finished: DispatchGroup) {
+    let started = DispatchGroup()
+    for _ in deliveries {
+        started.enter()
+        finished.enter()
+    }
+    for deliver in deliveries {
+        Thread {
+            started.leave()
+            started.wait()
+            deliver()
+            finished.leave()
+        }
+        .start()
+    }
+}
+
+/// A task that sends nothing and records when it is started and cancelled.
+///
+/// It completes the way swift-corelibs-foundation completes a `URLSessionTask` for a URL no
+/// protocol handles: a `cancel()` after `resume()` completes it with `URLError.cancelled`, and a
+/// `cancel()` before `resume()` leaves it never completing. Its `resume()` first cancels the
+/// awaiting task and gives a cancellation handler that already holds this task time to cancel
+/// it, so a cancel that could reach the task before it starts does.
+private final class StartOrderTask: CancellableRequestTask {
+    enum Event: Sendable, Equatable {
+        case resumed
+        case cancelled
+    }
+
+    private let completion: CancellationSafeRequest.Completion
+    private let recorded = Mutex<[Event]>([])
+    private let cancelSeen = DispatchSemaphore(value: 0)
+
+    init(completion: @escaping CancellationSafeRequest.Completion) {
+        self.completion = completion
+    }
+
+    var events: [Event] {
+        recorded.withLock { $0 }
+    }
+
+    func resume() {
+        cancelCurrentTask()
+        _ = cancelSeen.wait(timeout: .now() + .milliseconds(200))
+        recorded.withLock { $0.append(.resumed) }
+    }
+
+    func cancel() {
+        let started = recorded.withLock { events in
+            defer { events.append(.cancelled) }
+            return events.contains(.resumed)
+        }
+        cancelSeen.signal()
+        if started {
+            completion(nil, nil, URLError(.cancelled))
+        }
+    }
+}
+
+/// Waits until every `enter()` on `group` has been matched by a `leave()`.
+private func waitFor(_ group: DispatchGroup) async {
+    await withCheckedContinuation { continuation in
+        group.notify(queue: .global()) {
+            continuation.resume()
+        }
+    }
+}
+
 private func makeCancellationClient(
     session: URLSession,
     retryPolicy: TransientRetryPolicy = .disabled
@@ -115,6 +186,9 @@ struct RequestCancellationTests {
     /// Iterations of the cancel-while-completing race. Roughly half of them order the requests so
     /// the race is reached, and each of those costs the mock's 2 ms hold on the work queue.
     static let raceIterations = 300
+
+    /// Requests that each receive two completions from two threads at once.
+    static let concurrentCompletionIterations = 200
 
     private static let url = URL(string: "https://api.example.test/v1/resource")
 
@@ -211,6 +285,8 @@ struct RequestCancellationTests {
         #expect(requests.count == 0)
     }
 
+    /// The cancel arrives before the task is resumed or recorded; the helper resumes the task
+    /// first and only then cancels it.
     @Test("A cancel between creating the task and recording it still cancels the request")
     func helperCancelledWhileCreatingTask() async throws {
         let url = try #require(Self.url)
@@ -225,6 +301,27 @@ struct RequestCancellationTests {
         }
         let result = await value(withinSeconds: 10) { await task.result }
         let failure = try #require(result, "the cancelled request never finished").error
+        #expect(isCancellation(failure))
+    }
+
+    /// On swift-corelibs-foundation a task cancelled before it is resumed may never complete, so
+    /// a cancellation that arrives while the task is being started must not reach it until
+    /// `resume()` has returned.
+    @Test("A cancel while the task is being started reaches it only after it has started")
+    func helperCancelledWhileStarting() async throws {
+        let created = Mutex<StartOrderTask?>(nil)
+
+        let task = Task {
+            try await CancellationSafeRequest.run { completion in
+                let task = StartOrderTask(completion: completion)
+                created.withLock { $0 = task }
+                return task
+            }
+        }
+        let result = await value(withinSeconds: 10) { await task.result }
+        let startOrder = try #require(created.withLock { $0 }, "no task was created")
+        #expect(startOrder.events == [.resumed, .cancelled])
+        let failure = try #require(result, "the request cancelled while starting never finished").error
         #expect(isCancellation(failure))
     }
 
@@ -247,6 +344,74 @@ struct RequestCancellationTests {
         }.value
         #expect(String(decoding: data, as: UTF8.self) == "done")
         #expect((returned as? HTTPURLResponse)?.statusCode == 200)
+    }
+
+    /// A session whose delegate queue runs operations concurrently can complete a task twice when
+    /// it is cancelled as its response is delivered: once with the response and once with
+    /// `URLError.cancelled`. The first completion decides the result and the second is dropped;
+    /// resuming the continuation for both would stop the process.
+    @Test("A second completion for the same request is dropped", arguments: [true, false])
+    func helperSecondCompletion(responseFirst: Bool) async throws {
+        let url = try #require(Self.url)
+        let session = makeMockSession { _ in .stall }
+        defer { session.invalidateAndCancel() }
+        let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+
+        let result = await Task {
+            try await CancellationSafeRequest.run { completion in
+                let task = session.dataTask(with: URLRequest(url: url)) { _, _, _ in }
+                let deliveries: [@Sendable () -> Void] = [
+                    { completion(Data("done".utf8), response, nil) },
+                    { completion(nil, nil, URLError(.cancelled)) },
+                ]
+                for deliver in responseFirst ? deliveries : deliveries.reversed() {
+                    deliver()
+                }
+                return task
+            }
+        }.result
+        if responseFirst {
+            let (data, returned) = try result.get()
+            #expect(String(decoding: data, as: UTF8.self) == "done")
+            #expect((returned as? HTTPURLResponse)?.statusCode == 200)
+        } else {
+            #expect(isCancellation(result.error))
+        }
+    }
+
+    /// Two completions for one request delivered from two threads at the same moment, as a
+    /// concurrent delegate queue can: exactly one of them is returned, whichever came first.
+    @Test("Two completions delivered at once resume the request once")
+    func helperConcurrentCompletions() async throws {
+        let url = try #require(Self.url)
+        let session = makeMockSession { _ in .stall }
+        defer { session.invalidateAndCancel() }
+        let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+
+        for _ in 0..<Self.concurrentCompletionIterations {
+            let delivered = DispatchGroup()
+            let result = await Task {
+                try await CancellationSafeRequest.run { completion in
+                    let task = session.dataTask(with: URLRequest(url: url)) { _, _, _ in }
+                    deliverConcurrently(
+                        [
+                            { completion(Data("done".utf8), response, nil) },
+                            { completion(nil, nil, URLError(.cancelled)) },
+                        ],
+                        finished: delivered
+                    )
+                    return task
+                }
+            }.result
+            // The dropped completion must have run too before the next iteration starts.
+            await waitFor(delivered)
+            switch result {
+            case .success(let (data, _)):
+                #expect(String(decoding: data, as: UTF8.self) == "done")
+            case .failure(let error):
+                #expect(isCancellation(error), "unexpected error: \(error)")
+            }
+        }
     }
 
     @Test("A completion with neither a response nor an error is a bad server response")
