@@ -181,7 +181,7 @@ enum WriteTools {
                 automaticRelease: args.bool("automatic_release"),
                 phasedRelease: args.bool("phased_release"),
                 resolveVersionString: {
-                    guard let version = args.string("version_string") else {
+                    guard let version = try args.string("version_string") else {
                         throw ASCError.invalidConfiguration(
                             reason: """
                                 No editable App Store version exists and no 'version_string' was given, \

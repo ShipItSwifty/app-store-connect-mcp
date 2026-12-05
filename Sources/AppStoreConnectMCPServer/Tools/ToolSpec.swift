@@ -25,11 +25,35 @@ extension Tool.Content {
 
 /// One argument of a ``ToolSpec``, from which the JSON Schema is generated.
 struct ToolArgument: Sendable {
-    /// The JSON Schema primitive type this argument accepts.
-    enum Kind: String, Sendable {
+    /// The JSON Schema type this argument accepts.
+    enum Kind: Sendable {
         case string
         case integer
         case boolean
+        /// Query parameters: a JSON object whose values are strings, numbers, booleans
+        /// or arrays of those, or a string holding such an object or a URL query string.
+        case queryParameters
+
+        /// The schema keywords, other than `description`, that describe this kind.
+        var schema: [String: Value] {
+            switch self {
+            case .string:
+                return ["type": .string("string")]
+            case .integer:
+                return ["type": .string("integer")]
+            case .boolean:
+                return ["type": .string("boolean")]
+            case .queryParameters:
+                let scalar: [Value] = [.string("string"), .string("number"), .string("boolean")]
+                return [
+                    "type": .array([.string("object"), .string("string")]),
+                    "additionalProperties": .object([
+                        "type": .array(scalar + [.string("array")]),
+                        "items": .object(["type": .array(scalar)]),
+                    ]),
+                ]
+            }
+        }
     }
 
     let name: String
@@ -48,9 +72,21 @@ struct ToolArgument: Sendable {
     static func boolean(_ name: String, _ description: String) -> ToolArgument {
         ToolArgument(name: name, kind: .boolean, description: description, isRequired: false)
     }
+
+    static func queryParameters(_ name: String, _ description: String) -> ToolArgument {
+        ToolArgument(name: name, kind: .queryParameters, description: description, isRequired: false)
+    }
 }
 
 /// Typed access to the arguments of one tool call.
+///
+/// Every accessor is strict about JSON types. An argument that is present with a type
+/// it cannot be read as throws, naming the argument and the type it takes, rather than
+/// reading as absent: an optional filter that read as absent would run the tool
+/// unfiltered and answer a different question than the one asked. A few unambiguous
+/// coercions that models commonly need are accepted: a numeric string for an integer,
+/// an integral number for a string, and `"true"` or `"false"` for a boolean. `null`
+/// and an empty string both mean "not provided".
 struct ToolArguments: Sendable {
     private let values: [String: Value]
 
@@ -61,34 +97,227 @@ struct ToolArguments: Sendable {
     /// A required string argument.
     ///
     /// - Throws: ``ASCError/invalidConfiguration(reason:)`` when absent or empty, so a
-    ///   caller that forgot an argument gets a usable message instead of a decode error.
+    ///   caller that forgot an argument gets a usable message instead of a decode error,
+    ///   and when present with a type that is not a string.
     func require(_ key: String) throws -> String {
-        guard let value = string(key) else {
+        guard let value = try string(key) else {
             throw ASCError.invalidConfiguration(reason: "Missing required argument '\(key)'.")
         }
         return value
     }
 
-    /// An optional string argument. Empty strings read as absent.
-    func string(_ key: String) -> String? {
-        guard let value = values[key]?.stringValue, !value.isEmpty else { return nil }
-        return value
+    /// An optional string argument. An integral number reads as its decimal digits, so
+    /// a numeric id sent as a JSON number still works.
+    ///
+    /// - Throws: ``ASCError/invalidConfiguration(reason:)`` for a boolean, a fractional
+    ///   number, an array or an object.
+    func string(_ key: String) throws -> String? {
+        guard let value = provided(key) else { return nil }
+        switch value {
+        case .string(let string):
+            return string
+        case .int(let number):
+            return String(number)
+        case .double(let number):
+            if let integral = Int(exactly: number) { return String(integral) }
+        case .data:
+            return value.description
+        case .null, .bool, .array, .object:
+            break
+        }
+        throw Self.wrongType(key, value, expected: "a string")
     }
 
-    /// An optional integer argument, falling back to `defaultValue`.
+    /// An optional integer argument, falling back to `defaultValue`. A string of
+    /// decimal digits reads as the number it spells.
     ///
     /// The value is clamped to `1...max`: a host that sends `limit: 0` would otherwise
     /// get an empty list back with no explanation, and one that sends `limit: 100000`
     /// would walk every page of a collection and burn the hourly rate limit.
-    func int(_ key: String, default defaultValue: Int, max maxValue: Int = 200) -> Int {
-        guard let raw = values[key]?.intValue else { return defaultValue }
-        return min(max(raw, 1), maxValue)
+    ///
+    /// - Throws: ``ASCError/invalidConfiguration(reason:)`` for a fractional number, a
+    ///   string that is not an integer, a boolean, an array or an object.
+    func int(_ key: String, default defaultValue: Int, max maxValue: Int = 200) throws -> Int {
+        guard let value = provided(key) else { return defaultValue }
+        let number: Int?
+        switch value {
+        case .int(let integer):
+            number = integer
+        case .double(let double):
+            number = Int(exactly: double)
+        case .string(let string):
+            number = Int(string.trimmingCharacters(in: .whitespaces))
+        case .null, .bool, .data, .array, .object:
+            number = nil
+        }
+        guard let number else { throw Self.wrongType(key, value, expected: "an integer") }
+        return min(max(number, 1), maxValue)
     }
 
-    /// An optional boolean argument. Tolerates the string `"true"`, which some MCP
-    /// hosts send for a boolean field.
-    func bool(_ key: String) -> Bool {
-        values[key]?.boolValue ?? (values[key]?.stringValue.map { $0.lowercased() == "true" } ?? false)
+    /// An optional boolean argument, `false` when not provided. Tolerates the strings
+    /// `"true"` and `"false"` in any case, which some MCP hosts send for a boolean field.
+    ///
+    /// - Throws: ``ASCError/invalidConfiguration(reason:)`` for any other string, a
+    ///   number, an array or an object.
+    func bool(_ key: String) throws -> Bool {
+        guard let value = provided(key) else { return false }
+        switch value {
+        case .bool(let bool):
+            return bool
+        case .string(let string) where string.lowercased() == "true":
+            return true
+        case .string(let string) where string.lowercased() == "false":
+            return false
+        case .null, .int, .double, .string, .data, .array, .object:
+            throw Self.wrongType(key, value, expected: "a boolean (true or false)")
+        }
+    }
+
+    /// Query parameters for a request, keyed by parameter name.
+    ///
+    /// Accepts a JSON object whose values are strings, numbers, booleans, or arrays of
+    /// those (an array joins with commas, as Apple's `fields[…]` and `filter[…]`
+    /// parameters expect); a string holding such an object; or a URL query string such
+    /// as `limit=5&filter[platform]=IOS`, with or without a leading `?`. Numbers render
+    /// without a fractional part when they are integral and booleans as `true` or
+    /// `false`. A `null` member is left out. Empty when the argument is not provided.
+    ///
+    /// - Throws: ``ASCError/invalidConfiguration(reason:)`` for any other shape, naming
+    ///   the argument and showing the accepted form.
+    func queryParameters(_ key: String) throws -> [String: String] {
+        guard let value = provided(key) else { return [:] }
+        switch value {
+        case .object(let object):
+            return try Self.queryParameters(object, key)
+        case .string(let raw):
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.hasPrefix("{") {
+                guard let object = try? JSONDecoder().decode(Value.self, from: Data(text.utf8)).objectValue else {
+                    throw Self.wrongQuery(key, "a string that is not valid JSON")
+                }
+                return try Self.queryParameters(object, key)
+            }
+            if let parameters = Self.parseQueryString(text.hasPrefix("?") ? String(text.dropFirst()) : text) {
+                return parameters
+            }
+        case .null, .bool, .int, .double, .data, .array:
+            break
+        }
+        throw Self.wrongQuery(key, Self.describe(value))
+    }
+
+    /// The argument's value, or nil when it is absent, `null`, or an empty string.
+    private func provided(_ key: String) -> Value? {
+        guard let value = values[key] else { return nil }
+        switch value {
+        case .null:
+            return nil
+        case .string(let string) where string.isEmpty:
+            return nil
+        default:
+            return value
+        }
+    }
+
+    private static func queryParameters(_ object: [String: Value], _ key: String) throws -> [String: String] {
+        try object.reduce(into: [String: String]()) { result, member in
+            guard let rendered = try queryValue(member.value, parameter: member.key, argument: key) else { return }
+            result[member.key] = rendered
+        }
+    }
+
+    /// One query parameter's value as it goes on the wire, or nil to leave it out.
+    private static func queryValue(_ value: Value, parameter: String, argument: String) throws -> String? {
+        switch value {
+        case .null:
+            return nil
+        case .array(let items):
+            let rendered = try items.map { item in
+                guard let scalar = queryScalar(item) else {
+                    throw ASCError.invalidConfiguration(
+                        reason: "Query parameter '\(parameter)' in '\(argument)' is an array holding "
+                            + "\(describe(item)); its items must be strings, numbers or booleans."
+                    )
+                }
+                return scalar
+            }
+            return rendered.isEmpty ? nil : rendered.joined(separator: ",")
+        default:
+            guard let scalar = queryScalar(value) else {
+                throw ASCError.invalidConfiguration(
+                    reason: "Query parameter '\(parameter)' in '\(argument)' must be a string, number, boolean, "
+                        + "or an array of those (joined with commas); got \(describe(value))."
+                )
+            }
+            return scalar
+        }
+    }
+
+    private static func queryScalar(_ value: Value) -> String? {
+        switch value {
+        case .string(let string):
+            return string
+        case .int(let number):
+            return String(number)
+        case .double(let number):
+            return Int(exactly: number).map(String.init) ?? String(number)
+        case .bool(let bool):
+            return bool ? "true" : "false"
+        case .data:
+            return value.description
+        case .null, .array, .object:
+            return nil
+        }
+    }
+
+    /// Parses `name=value&name=value`, percent-decoding each part. Nil when any
+    /// non-empty pair has no `=` or no name, so a bare word is refused, not sent.
+    private static func parseQueryString(_ text: String) -> [String: String]? {
+        let pairs = text.split(separator: "&", omittingEmptySubsequences: true)
+        guard !pairs.isEmpty else { return nil }
+        var parameters: [String: String] = [:]
+        for pair in pairs {
+            guard let separator = pair.firstIndex(of: "="), separator != pair.startIndex else { return nil }
+            let name = String(pair[..<separator])
+            let value = String(pair[pair.index(after: separator)...])
+            parameters[name.removingPercentEncoding ?? name] = value.removingPercentEncoding ?? value
+        }
+        return parameters
+    }
+
+    private static func wrongQuery(_ key: String, _ got: String) -> ASCError {
+        .invalidConfiguration(
+            reason: "Argument '\(key)' must be a JSON object of query parameters, such as "
+                + "{\"limit\":5,\"filter[platform]\":\"IOS\",\"fields[apps]\":[\"name\",\"bundleId\"]}, "
+                + "or a query string such as limit=5&filter[platform]=IOS; got \(got)."
+        )
+    }
+
+    private static func wrongType(_ key: String, _ value: Value, expected: String) -> ASCError {
+        .invalidConfiguration(reason: "Argument '\(key)' must be \(expected); got \(describe(value)).")
+    }
+
+    /// A short description of a JSON value for an error message.
+    private static func describe(_ value: Value) -> String {
+        switch value {
+        case .null:
+            return "null"
+        case .bool(let bool):
+            return "the boolean \(bool)"
+        case .int(let number):
+            return "the number \(number)"
+        case .double(let number):
+            return "the number \(number)"
+        case .string(let string):
+            let shown = string.count > 40 ? String(string.prefix(40)) + "…" : string
+            return "the string \"\(shown)\""
+        case .data:
+            return "a data URL"
+        case .array:
+            return "an array"
+        case .object:
+            return "an object"
+        }
     }
 }
 
@@ -141,10 +370,7 @@ struct ToolSpec: Sendable {
             uniqueKeysWithValues: arguments.map { argument in
                 (
                     argument.name,
-                    .object([
-                        "type": .string(argument.kind.rawValue),
-                        "description": .string(argument.description),
-                    ])
+                    .object(argument.kind.schema.merging(["description": .string(argument.description)]) { _, new in new })
                 )
             })
 

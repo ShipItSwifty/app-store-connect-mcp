@@ -166,4 +166,95 @@ struct ReviewReadinessTests {
         // An INVALID profile breaks signing now, whatever its expiry says.
         #expect(report.invalidProfiles == ["Broken Profile"])
     }
+
+    /// An unset to-one relationship as the live API answers it: `200` and `data: null`.
+    private func dataNull(_ path: String) -> MockHTTPResponse {
+        .json(["data": NSNull(), "links": ["self": "https://api.example.test\(path)"]])
+    }
+
+    @Test("A to-one relationship answered with data null reads as nil")
+    func dataNullRelationshipsAreNil() async throws {
+        let client = makeClient(responses: [
+            dataNull("/v1/appStoreVersions/1234567890/appStoreVersionPhasedRelease"),
+            dataNull("/v1/appStoreVersions/1234567890/appStoreReviewDetail"),
+            dataNull("/v1/apps/1234567890/betaAppReviewDetail"),
+            dataNull("/v1/builds/1234567890/buildBetaDetail"),
+        ])
+
+        #expect(try await client.phasedRelease(versionID: "1234567890") == nil)
+        #expect(try await client.appStoreReviewDetail(versionID: "1234567890") == nil)
+        #expect(try await client.betaAppReviewDetail(appID: "1234567890") == nil)
+        #expect(try await client.buildBetaDetailIfPresent(buildID: "1234567890") == nil)
+    }
+
+    @Test("A to-one relationship answered with an empty 2xx body reads as nil")
+    func emptyBodyRelationshipIsNil() async throws {
+        let client = makeClient(responses: [.empty(statusCode: 200), .empty(statusCode: 204)])
+        #expect(try await client.phasedRelease(versionID: "v1") == nil)
+        #expect(try await client.appStoreReviewDetail(versionID: "v1") == nil)
+    }
+
+    @Test("A set to-one relationship still decodes, and a malformed one still fails")
+    func presentRelationshipsStillDecode() async throws {
+        let client = makeClient(responses: [
+            .json(["data": ["id": "bd1", "attributes": ["externalBuildState": "IN_BETA_TESTING"]]]),
+            .json(["data": ["attributes": ["externalBuildState": "IN_BETA_TESTING"]]]),
+        ])
+        let detail = try #require(try await client.buildBetaDetailIfPresent(buildID: "b1"))
+        #expect(detail.attributes?.externalBuildState == "IN_BETA_TESTING")
+        // A resource without its id is not "unset": tolerance stops at `data: null`.
+        await #expect(throws: ASCError.self) { _ = try await client.buildBetaDetailIfPresent(buildID: "b1") }
+    }
+
+    @Test("buildBetaDetail(buildID:) keeps its strict decoding")
+    func strictBuildBetaDetail() async throws {
+        let client = makeClient(responses: [dataNull("/v1/builds/b1/buildBetaDetail")])
+        do {
+            _ = try await client.buildBetaDetail(buildID: "b1")
+            Issue.record("expected a decoding failure")
+        } catch let error as ASCError {
+            guard case .decodingFailed = error else {
+                Issue.record("expected decodingFailed, got \(error)")
+                return
+            }
+        }
+    }
+
+    @Test("certificates() never sends the sort Apple rejects, and orders by expiry itself")
+    func certificatesSortedClientSide() async throws {
+        let observed = LockedBox<[String]>([])
+        let client = makeClientAnswering { request in
+            let url = request.url?.absoluteString ?? ""
+            observed.mutate { $0.append(url) }
+            // What the live API answers for `sort=expirationDate`.
+            if url.contains("sort=expirationDate") {
+                return .json(
+                    [
+                        "errors": [
+                            [
+                                "status": "400", "code": "PARAMETER_ERROR.INVALID",
+                                "title": "A parameter has an invalid value",
+                                "detail": "'expirationDate' is not a valid sort value",
+                            ]
+                        ]
+                    ],
+                    statusCode: 400
+                )
+            }
+            if url.contains("/v1/profiles") { return .json(["data": []]) }
+            return .json([
+                "data": [
+                    ["id": "c-none", "attributes": ["displayName": "No expiry"]],
+                    ["id": "c-late", "attributes": ["expirationDate": "2027-06-01T00:00:00.000+0000"]],
+                    ["id": "c-early", "attributes": ["expirationDate": "2027-01-01T00:00:00Z"]],
+                ]
+            ])
+        }
+
+        let certificates = try await client.certificates()
+        #expect(certificates.data.map(\.id) == ["c-early", "c-late", "c-none"])
+
+        _ = try await client.signingAssets()
+        #expect(!observed.value.contains { $0.contains("sort=") })
+    }
 }

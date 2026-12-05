@@ -260,7 +260,7 @@ enum CITools {
                 .string("download_url", "Signed artifact URL to download and analyze as text."),
             ]
         ) { args, makeClient in
-            if let text = args.string("text") {
+            if let text = try args.string("text") {
                 return try json(CILogParser().parse(text))
             }
             let downloadURL = try args.require("download_url")
@@ -567,6 +567,7 @@ enum CITools {
             "build": nullableObject(objectSchema(properties: [:], additionalProperties: true)),
             "betaDetail": nullableObject(objectSchema(properties: [:], additionalProperties: true)),
             "whatToTest": arraySchema(of: objectSchema(properties: [:], additionalProperties: true)),
+            "note": nullable("string"),
         ],
         required: ["found", "whatToTest"]
     )

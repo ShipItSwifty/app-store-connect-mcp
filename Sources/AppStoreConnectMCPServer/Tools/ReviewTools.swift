@@ -16,7 +16,8 @@ enum ReviewTools {
                 PAUSED / COMPLETE), which day of Apple's fixed 7-day schedule it is on, the \
                 share of users that reaches, the start date, and how long it has been paused. \
                 Pass a version_id, or an app_id/bundle_id to use the newest version. Returns \
-                {"configured": false} when the version releases without a phased rollout.
+                {"configured": false} with a note when the version has no phased release \
+                configured and so releases to every user at once; that is an answer, not an error.
                 """,
             arguments: [
                 .string("version_id", "App Store version id. Omit to use the app's newest version."),
@@ -27,14 +28,23 @@ enum ReviewTools {
             let client = try makeClient()
             let versionID = try await resolveVersionID(args, client: client)
             guard let release = try await client.phasedRelease(versionID: versionID) else {
-                return try json(PhasedReleaseReport(configured: false, versionID: versionID, release: nil, percentageOfUsers: nil))
+                return try json(
+                    PhasedReleaseReport(
+                        configured: false,
+                        versionID: versionID,
+                        release: nil,
+                        percentageOfUsers: nil,
+                        note: "App Store version \(versionID) has no phased release configured: once released, "
+                            + "it reaches every user at once."
+                    ))
             }
             return try json(
                 PhasedReleaseReport(
                     configured: true,
                     versionID: versionID,
                     release: release,
-                    percentageOfUsers: release.percentageOfUsers
+                    percentageOfUsers: release.percentageOfUsers,
+                    note: nil
                 ))
         },
 
@@ -45,7 +55,8 @@ enum ReviewTools {
                 demo account is required and its username, and the free-text notes — for both \
                 App Store review (per version) and Beta App Review (per app, for TestFlight \
                 external testing). A required-but-missing demo account is a routine rejection \
-                cause and is visible here. Demo account passwords are never returned. \
+                cause and is visible here. Demo account passwords are never returned. A \
+                detail nobody has filled in is left out and named under 'notSet'. \
                 Pass either app_id or bundle_id.
                 """,
             arguments: [
@@ -59,11 +70,21 @@ enum ReviewTools {
             let versionID = try await resolveVersionID(args, client: client, appID: appID)
             async let appStore = client.appStoreReviewDetail(versionID: versionID)
             async let beta = client.betaAppReviewDetail(appID: appID)
+            let appStoreReview = try await appStore
+            let betaAppReview = try await beta
+            var notSet: [String] = []
+            if appStoreReview == nil {
+                notSet.append("No App Store review detail is filled in for App Store version \(versionID).")
+            }
+            if betaAppReview == nil {
+                notSet.append("No Beta App Review detail is filled in for app \(appID).")
+            }
             return try json(
                 ReviewDetailsReport(
                     versionID: versionID,
-                    appStoreReview: try await appStore,
-                    betaAppReview: try await beta
+                    appStoreReview: appStoreReview,
+                    betaAppReview: betaAppReview,
+                    notSet: notSet.isEmpty ? nil : notSet
                 ))
         },
 
@@ -121,6 +142,8 @@ enum ReviewTools {
         let release: ASCPhasedRelease?
         /// The share of users day `currentDayNumber` reaches, which the API does not return.
         let percentageOfUsers: Int?
+        /// Plain-language reading of an unconfigured rollout; `nil` when one is configured.
+        let note: String?
     }
 
     /// `asc_review_details` payload.
@@ -128,6 +151,8 @@ enum ReviewTools {
         let versionID: String
         let appStoreReview: ASCReviewDetail?
         let betaAppReview: ASCReviewDetail?
+        /// One sentence per review detail App Store Connect answered as unset.
+        let notSet: [String]?
     }
 
     // MARK: - Helpers
@@ -138,7 +163,7 @@ enum ReviewTools {
         client: AppStoreConnectClient,
         appID: String? = nil
     ) async throws -> String {
-        if let versionID = args.string("version_id") { return versionID }
+        if let versionID = try args.string("version_id") { return versionID }
         let resolvedAppID: String
         if let appID {
             resolvedAppID = appID

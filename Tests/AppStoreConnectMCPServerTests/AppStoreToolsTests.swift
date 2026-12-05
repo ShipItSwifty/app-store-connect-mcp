@@ -315,14 +315,132 @@ struct AppStoreToolsTests {
         }
     }
 
-    @Test("asc_api_get's 'query' argument merges over the inline query string")
-    func mergesQueryArgument() throws {
-        let parsed = try AppStoreTools.parseQueryObject("{\"limit\":\"5\",\"include\":\"builds\",\"count\":3}")
-        #expect(parsed["limit"] == "5")
-        #expect(parsed["include"] == "builds")
-        #expect(parsed["count"] == "3", "a JSON number is usable as a query value")
-        #expect(try AppStoreTools.parseQueryObject(nil).isEmpty)
-        #expect(throws: ASCError.self) { _ = try AppStoreTools.parseQueryObject("not json") }
+    /// The query items of the one request a call sent, keyed by name.
+    private func sentQuery() throws -> [String: String] {
+        let requests = MCPMockURLProtocol.observedRequests()
+        #expect(requests.count == 1)
+        let url = try #require(requests.first?.url)
+        let items = try #require(URLComponents(string: url)?.queryItems)
+        return items.reduce(into: [String: String]()) { result, item in result[item.name] = item.value ?? "" }
+    }
+
+    @Test("asc_api_get sends a 'query' given as a JSON object, over the inline query string")
+    func objectQueryIsSent() async throws {
+        let result = try await call(
+            "asc_api_get",
+            [
+                "path": .string("/v1/apps?limit=2&include=builds"),
+                "query": .object([
+                    "limit": .int(5),
+                    "filter[platform]": .string("IOS"),
+                    "fields[apps]": .array([.string("name"), .string("bundleId")]),
+                    "exists[builds]": .bool(false),
+                    "sort": .double(3),
+                    "skipped": .null,
+                ]),
+            ],
+            [jsonCanned(["data": []])]
+        )
+        #expect(result.isError != true)
+        let query = try sentQuery()
+        #expect(query["limit"] == "5", "an explicit key wins over the inline one")
+        #expect(query["include"] == "builds", "the inline query string still applies")
+        #expect(query["filter[platform]"] == "IOS")
+        #expect(query["fields[apps]"] == "name,bundleId")
+        #expect(query["exists[builds]"] == "false")
+        #expect(query["sort"] == "3", "an integral number has no fractional part")
+        #expect(query["skipped"] == nil, "a null member is left out")
+    }
+
+    @Test("asc_api_get still reads a 'query' given as a string holding a JSON object")
+    func jsonStringQueryIsSent() async throws {
+        _ = try await call(
+            "asc_api_get",
+            [
+                "path": .string("/v1/apps?include=builds"),
+                "query": .string("{\"limit\":\"5\",\"count\":3,\"exists[builds]\":true,\"include\":\"appInfos\"}"),
+            ],
+            [jsonCanned(["data": []])]
+        )
+        let query = try sentQuery()
+        #expect(query["limit"] == "5")
+        #expect(query["count"] == "3")
+        #expect(query["exists[builds]"] == "true", "a boolean is sent as true, not as 1")
+        #expect(query["include"] == "appInfos")
+    }
+
+    @Test("asc_api_get reads a 'query' given as a URL query string")
+    func queryStringIsSent() async throws {
+        _ = try await call(
+            "asc_api_get",
+            ["path": .string("/v1/apps"), "query": .string("?limit=5&filter%5Bplatform%5D=IOS&fields[apps]=name,bundleId")],
+            [jsonCanned(["data": []])]
+        )
+        let query = try sentQuery()
+        #expect(query["limit"] == "5")
+        #expect(query["filter[platform]"] == "IOS")
+        #expect(query["fields[apps]"] == "name,bundleId")
+    }
+
+    @Test(
+        "asc_api_get refuses a 'query' it cannot use instead of sending the request without it",
+        arguments: [
+            Value.array([.string("limit=5")]),
+            .int(5),
+            .bool(true),
+            .string("limit"),
+            .string("{\"limit\":5"),
+            .string("[\"limit\"]"),
+            .object(["filter": .object(["platform": .string("IOS")])]),
+            .object(["fields[apps]": .array([.object([:])])]),
+        ]
+    )
+    func unusableQueryIsRefused(query: Value) async throws {
+        let error = await #expect(throws: ASCError.self) {
+            _ = try await call("asc_api_get", ["path": .string("/v1/apps"), "query": query], [jsonCanned(["data": []])])
+        }
+        let message = error?.localizedDescription ?? ""
+        #expect(message.contains("'query'"), "the refusal names the argument: \(message)")
+        #expect(message.contains("limit=5") || message.contains("Query parameter"), "it shows the accepted form")
+        #expect(MCPMockURLProtocol.observedRequests().isEmpty, "nothing is sent")
+    }
+
+    @Test("asc_api_get advertises 'query' as an object or a string; other arguments keep their types")
+    func querySchema() throws {
+        let tool = try #require(CITools.all.first { $0.name == "asc_api_get" })
+        let properties = try #require(tool.inputSchema.objectValue?["properties"]?.objectValue)
+        let query = try #require(properties["query"]?.objectValue)
+        #expect(query["type"] == .array([.string("object"), .string("string")]))
+        #expect(query["additionalProperties"]?.objectValue?["type"] != nil)
+        #expect(properties["path"]?.objectValue?["type"] == .string("string"))
+
+        for tool in CITools.all where tool.name != "asc_api_get" {
+            let arguments = tool.inputSchema.objectValue?["properties"]?.objectValue ?? [:]
+            for (name, schema) in arguments {
+                let type = schema.objectValue?["type"]?.stringValue
+                #expect(["string", "integer", "boolean"].contains(type), "\(tool.name).\(name) is \(String(describing: type))")
+            }
+        }
+    }
+
+    @Test("A wrong-typed filter is refused end to end instead of running the tool unfiltered")
+    func wrongTypedFilterIsRefused() async throws {
+        let error = await #expect(throws: ASCError.self) {
+            _ = try await call(
+                "asc_list_customer_reviews",
+                ["app_id": .string("123"), "rating": .string("one")],
+                [jsonCanned(["data": []])]
+            )
+        }
+        #expect(error?.localizedDescription.contains("'rating' must be an integer") == true)
+        #expect(MCPMockURLProtocol.observedRequests().isEmpty, "no unfiltered request is sent")
+
+        _ = try await call(
+            "asc_list_customer_reviews",
+            ["app_id": .string("123"), "rating": .string("1")],
+            [jsonCanned(["data": []])]
+        )
+        #expect(try sentQuery()["filter[rating]"] == "1", "a numeric string is an integer")
     }
 
     @Test("asc_api_get returns Apple's JSON verbatim, including resources with no typed model")
@@ -339,12 +457,52 @@ struct AppStoreToolsTests {
     // MARK: - Argument handling
 
     @Test("A limit is clamped to a sane page walk instead of being passed through raw")
-    func limitIsClamped() {
+    func limitIsClamped() throws {
         let arguments = ToolArguments(["limit": .int(100_000), "zero": .int(0), "ok": .int(7)])
-        #expect(arguments.int("limit", default: 20) == 200)
-        #expect(arguments.int("zero", default: 20) == 1)
-        #expect(arguments.int("ok", default: 20) == 7)
-        #expect(arguments.int("absent", default: 20) == 20)
-        #expect(arguments.int("limit", default: 1, max: 5) == 5)
+        #expect(try arguments.int("limit", default: 20) == 200)
+        #expect(try arguments.int("zero", default: 20) == 1)
+        #expect(try arguments.int("ok", default: 20) == 7)
+        #expect(try arguments.int("absent", default: 20) == 20)
+        #expect(try arguments.int("limit", default: 1, max: 5) == 5)
+    }
+
+    @Test("asc_testflight_build_status reads a build beta detail of data null as unknown, not a failure")
+    func testFlightBuildStatusWithoutBetaDetail() async throws {
+        let result = try await call(
+            "asc_testflight_build_status",
+            ["app_id": .string("123")],
+            [
+                jsonCanned(["data": [["id": "b1", "attributes": ["version": "142"]]]], pathContains: "/v1/builds?"),
+                jsonCanned(
+                    ["data": NSNull(), "links": ["self": "https://api.example.test/v1/builds/b1/buildBetaDetail"]],
+                    pathContains: "buildBetaDetail"
+                ),
+                jsonCanned(["data": []], pathContains: "betaBuildLocalizations"),
+            ]
+        )
+        #expect(result.isError != true)
+        let payload = text(result)
+        #expect(payload.contains("\"found\":true"))
+        #expect(payload.contains("no TestFlight beta detail for build b1"))
+        #expect(schemaViolations(result.addingStructuredContent(), tool: "asc_testflight_build_status") == [])
+    }
+
+    @Test("asc_list_beta_feedback says which tool takes a crash item's id")
+    func betaFeedbackNamesCrashLogTool() async throws {
+        let crashes = try await call(
+            "asc_list_beta_feedback",
+            ["app_id": .string("123"), "kind": .string("crash")],
+            [jsonCanned(["data": [["id": "1234567890", "attributes": ["deviceModel": "iPhone15,2"]]]])]
+        )
+        let payload = text(crashes)
+        #expect(payload.contains("\"id\":\"1234567890\""))
+        #expect(payload.contains("asc_get_beta_crash_log"))
+
+        let screenshots = try await call(
+            "asc_list_beta_feedback",
+            ["app_id": .string("123"), "kind": .string("screenshot")],
+            [jsonCanned(["data": [["id": "s1", "attributes": ["comment": "Looks off"]]]])]
+        )
+        #expect(!text(screenshots).contains("asc_get_beta_crash_log"))
     }
 }

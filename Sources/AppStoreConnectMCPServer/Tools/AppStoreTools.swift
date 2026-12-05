@@ -129,17 +129,21 @@ enum AppStoreTools {
             let appID = try await resolveAppID(args, client: client)
             let builds = try await client.builds(appID: appID, version: args.string("version"), limit: 1)
             guard let build = builds.data.first else {
-                return try json(TestFlightBuildStatus(found: false, build: nil, betaDetail: nil, whatToTest: []))
+                return try json(TestFlightBuildStatus(found: false, build: nil, betaDetail: nil, whatToTest: [], note: nil))
             }
             // Both hang off the same build and neither depends on the other.
-            async let detail = client.buildBetaDetail(buildID: build.id)
+            async let detail = client.buildBetaDetailIfPresent(buildID: build.id)
             async let localizations = client.betaBuildLocalizations(buildID: build.id)
+            let betaDetail = try await detail
             return try json(
                 TestFlightBuildStatus(
                     found: true,
                     build: build,
-                    betaDetail: try await detail.data,
-                    whatToTest: try await localizations.data
+                    betaDetail: betaDetail,
+                    whatToTest: try await localizations.data,
+                    note: betaDetail == nil
+                        ? "App Store Connect holds no TestFlight beta detail for build \(build.id), so its internal "
+                            + "and external beta states are unknown." : nil
                 ))
         },
 
@@ -189,7 +193,8 @@ enum AppStoreTools {
                 (with device model, OS version, battery, disk and uptime at the time of the \
                 crash) or screenshot submissions (with the tester's comment and time-limited \
                 image URLs). This is the closest thing to a bug report from a real user; use \
-                it to correlate a spike in complaints with a specific build or device. \
+                it to correlate a spike in complaints with a specific build or device. A crash \
+                item's 'id' is the feedback_id asc_get_beta_crash_log takes to read its log. \
                 Pass either app_id or bundle_id.
                 """,
             arguments: [
@@ -202,21 +207,28 @@ enum AppStoreTools {
                 .integer("limit", "Max submissions to return (default 50)."),
             ]
         ) { args, makeClient in
-            let raw = (args.string("kind") ?? "crash").lowercased()
+            let raw = (try args.string("kind") ?? "crash").lowercased()
             guard let kind = AppStoreConnectClient.BetaFeedbackKind(rawValue: raw) else {
                 throw ASCError.invalidConfiguration(
                     reason: "Unknown feedback kind '\(raw)'. Use 'crash' or 'screenshot'."
                 )
             }
             let client = try makeClient()
+            let feedback = try await client.betaFeedback(
+                appID: try await resolveAppID(args, client: client),
+                kind: kind,
+                buildID: args.string("build_id"),
+                deviceModel: args.string("device_model"),
+                osVersion: args.string("os_version"),
+                limit: args.int("limit", default: 50)
+            )
             return try json(
-                await client.betaFeedback(
-                    appID: try await resolveAppID(args, client: client),
-                    kind: kind,
-                    buildID: args.string("build_id"),
-                    deviceModel: args.string("device_model"),
-                    osVersion: args.string("os_version"),
-                    limit: args.int("limit", default: 50)
+                BetaFeedbackPayload(
+                    data: feedback.data,
+                    links: feedback.links,
+                    note: kind == .crash
+                        ? "Each item's 'id' is the feedback_id asc_get_beta_crash_log takes to read that crash's log."
+                        : nil
                 ))
         },
 
@@ -237,7 +249,7 @@ enum AppStoreTools {
             ]
         ) { args, makeClient in
             let client = try makeClient()
-            let rating = args.int("rating", default: 0, max: 5)
+            let rating = try args.int("rating", default: 0, max: 5)
             return try json(
                 await client.customerReviews(
                     appID: try await resolveAppID(args, client: client),
@@ -335,9 +347,13 @@ enum AppStoreTools {
                 (asc_list_app_infos, asc_list_in_app_purchases, asc_list_subscriptions, \
                 asc_signing_assets) that page and normalize for you. Give a path such as \
                 '/v1/apps/123/appInfos?include=primaryCategory&limit=5'; the query string may \
-                be inline or supplied via the 'query' argument as a JSON object. Only GET is \
+                be inline or supplied via the 'query' argument, as a JSON object such as \
+                {"limit":5,"fields[apps]":["name","bundleId"]} (an array joins with commas) or \
+                as a query string; a key in 'query' wins over the same key inline. Only GET is \
                 possible — this tool cannot modify anything. Returns one page: follow \
-                'links.next' by passing it back as the path.
+                'links.next' by passing it back as the path. The Accept header Apple requires \
+                is chosen from the path, so perfPowerMetrics, diagnosticSignatures/{id}/logs, \
+                salesReports and financeReports work here too (the last two answer gzip).
                 """,
             arguments: [
                 .string(
@@ -346,12 +362,21 @@ enum AppStoreTools {
                         + "is also accepted, so links.next can be pasted straight back).",
                     required: true
                 ),
-                .string("query", "Optional query parameters as a JSON object, e.g. {\"limit\":\"5\"}."),
+                .queryParameters(
+                    "query",
+                    "Optional query parameters as a JSON object, e.g. {\"limit\":5,\"filter[platform]\":\"IOS\"}; "
+                        + "values may be strings, numbers, booleans or arrays (joined with commas). A string "
+                        + "holding that object, or a query string such as limit=5&filter[platform]=IOS, also works."
+                ),
             ]
         ) { args, makeClient in
             let (path, inlineQuery) = try parseAPIPath(args.require("path"))
-            let query = try inlineQuery.merging(parseQueryObject(args.string("query"))) { _, explicit in explicit }
+            let query = try inlineQuery.merging(args.queryParameters("query")) { _, explicit in explicit }
             let data = try await makeClient().getRaw(path, query: query)
+            // An empty text block reads as nothing having happened; say what Apple sent.
+            guard !data.isEmpty else {
+                return .init(content: [.plainText("App Store Connect answered with an empty body.")], isError: false)
+            }
             return .init(content: [.plainText(String(decoding: data, as: UTF8.self))], isError: false)
         },
     ]
@@ -364,6 +389,15 @@ enum AppStoreTools {
         let build: ASCBuild?
         let betaDetail: ASCBuildBetaDetail?
         let whatToTest: [ASCBetaBuildLocalization]
+        /// Says what is missing when the build has no beta detail; `nil` otherwise.
+        let note: String?
+    }
+
+    /// `asc_list_beta_feedback` payload: Apple's list, plus which tool reads a crash log.
+    private struct BetaFeedbackPayload: Encodable {
+        let data: [ASCBetaFeedback]
+        let links: PagedLinks?
+        let note: String?
     }
 
     /// `asc_rate_limit_status` payload.
@@ -379,8 +413,8 @@ enum AppStoreTools {
     /// An agent that has only a bundle id shouldn't have to make a discovery call first,
     /// and one that already has an app id shouldn't pay for a lookup it doesn't need.
     static func resolveAppID(_ args: ToolArguments, client: AppStoreConnectClient) async throws -> String {
-        if let appID = args.string("app_id") { return appID }
-        guard let bundleID = args.string("bundle_id") else {
+        if let appID = try args.string("app_id") { return appID }
+        guard let bundleID = try args.string("bundle_id") else {
             throw ASCError.invalidConfiguration(reason: "Pass either 'app_id' or 'bundle_id'.")
         }
         return try await client.appID(bundleID: bundleID)
@@ -408,23 +442,6 @@ enum AppStoreTools {
             result[item.name] = item.value ?? ""
         }
         return (components.path, query)
-    }
-
-    /// Parses the optional `query` argument, a JSON object of string values.
-    static func parseQueryObject(_ raw: String?) throws -> [String: String] {
-        guard let raw else { return [:] }
-        guard let data = raw.data(using: .utf8),
-            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else {
-            throw ASCError.invalidConfiguration(reason: "'query' must be a JSON object of query parameters.")
-        }
-        return object.reduce(into: [String: String]()) { result, pair in
-            switch pair.value {
-            case let string as String: result[pair.key] = string
-            case let number as NSNumber: result[pair.key] = number.stringValue
-            default: result[pair.key] = String(describing: pair.value)
-            }
-        }
     }
 
     private static func json<T: Encodable>(_ value: T) throws -> CallTool.Result {

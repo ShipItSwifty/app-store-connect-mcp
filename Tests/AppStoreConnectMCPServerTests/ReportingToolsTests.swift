@@ -149,4 +149,72 @@ struct ReportingToolsTests {
             #expect(error.localizedDescription.contains("ASC_VENDOR_NUMBER"))
         }
     }
+
+    /// Apple's answer when a key's role does not cover an endpoint, as the live API sends it.
+    private static var forbidden: [String: Any] {
+        [
+            "errors": [
+                [
+                    "status": "403", "code": "FORBIDDEN_ERROR",
+                    "title": "This request is forbidden for security reasons",
+                    "detail": "The API key in use does not allow this request",
+                ]
+            ]
+        ]
+    }
+
+    @Test("A 403 on the analytics tools names the roles that can read analytics")
+    func analyticsForbiddenNamesRoles() async throws {
+        do {
+            _ = try await call(
+                "asc_list_analytics_reports",
+                ["app_id": .string("123")],
+                [jsonCanned(Self.forbidden, statusCode: 403)]
+            )
+            Issue.record("expected the 403 to surface")
+        } catch let error as ASCError {
+            let message = error.localizedDescription
+            #expect(message.contains("The API key in use does not allow this request."))
+            #expect(message.contains("Admin, Finance, or Sales and Reports"))
+            guard case .apiError(let statusCode, _) = error else {
+                Issue.record("expected an API error")
+                return
+            }
+            #expect(statusCode == 403)
+        }
+    }
+
+    @Test("A 403 on the sales and finance tools names the role each needs")
+    func reportsForbiddenNameRoles() async throws {
+        do {
+            _ = try await call(
+                "asc_sales_report",
+                ["report_date": .string("2026-01-01"), "vendor_number": .string("80000123")],
+                [jsonCanned(Self.forbidden, statusCode: 403)]
+            )
+            Issue.record("expected the 403 to surface")
+        } catch let error as ASCError {
+            #expect(error.localizedDescription.contains("Finance or Sales and Reports"))
+        }
+        do {
+            _ = try await call(
+                "asc_finance_report",
+                ["report_date": .string("2026-09"), "vendor_number": .string("80000123")],
+                [jsonCanned(Self.forbidden, statusCode: 403)]
+            )
+            Issue.record("expected the 403 to surface")
+        } catch let error as ASCError {
+            #expect(error.localizedDescription.contains("the Finance role"))
+        }
+    }
+
+    @Test("Sales and finance reports are requested as gzip, the type Apple serves them as")
+    func reportsAcceptGzip() async throws {
+        _ = try await call(
+            "asc_finance_report",
+            ["report_date": .string("2026-09"), "vendor_number": .string("80000123")],
+            [.init(statusCode: 200, body: Data("Start Date\tPartner Share\n".utf8), requiredAccept: "application/a-gzip")]
+        )
+        #expect(MCPMockURLProtocol.observedRequests().first?.accept == "application/a-gzip")
+    }
 }

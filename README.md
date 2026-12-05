@@ -50,7 +50,7 @@ the REST plumbing. On top of the generic `get` / `post` / `patch` it offers:
 |---|---|
 | **Apps & discovery** | `apps(bundleID:name:limit:)`, `app(id:)`, `appID(bundleID:)` (cached per client) |
 | **App Store versions** | `appStoreVersions(appID:platform:limit:)`, `appStoreVersionLocalizations(versionID:limit:)` |
-| **Builds & TestFlight** | `builds(appID:version:preReleaseVersion:processingState:limit:)`, `buildBetaDetail(buildID:)`, `betaBuildLocalizations(buildID:)`, `betaGroups(appID:)`, `betaTesters(betaGroupID:)`, `betaFeedback(appID:kind:…)` |
+| **Builds & TestFlight** | `builds(appID:version:preReleaseVersion:processingState:limit:)`, `buildBetaDetail(buildID:)`, `buildBetaDetailIfPresent(buildID:)`, `betaBuildLocalizations(buildID:)`, `betaGroups(appID:)`, `betaTesters(betaGroupID:)`, `betaFeedback(appID:kind:…)` |
 | **Customer reviews** | `customerReviews(appID:rating:territory:limit:)` |
 | **Review readiness** | `phasedRelease(versionID:)`, `appStoreReviewDetail(versionID:)`, `betaAppReviewDetail(appID:)`, `appInfos(appID:)` |
 | **Signing assets** | `certificates(limit:)`, `profiles(state:limit:)`, `signingAssets(withinDays:limit:)` |
@@ -194,6 +194,11 @@ variables.
   **Developer**, **App Manager**, or **Admin** access. A key scoped only to
   Finance / Sales / Customer Support / Marketing gets `403 FORBIDDEN` on the `ci*`
   endpoints (`/v1/ciProducts`, …) even though App Store metadata calls succeed.
+- **The report tools need roles of their own.** Analytics reports need **Admin**,
+  **Finance**, or **Sales and Reports** (creating a report request needs Admin); sales
+  reports need a Team key with **Finance** or **Sales and Reports**; finance reports
+  need a Team key with **Finance**. A Developer or App Manager key gets `403` on them,
+  and the error names the role.
 - **The signed JWT must carry `aud: "appstoreconnect-v1"`.** `AppStoreConnectKit`
   sets this for you (`JWTGenerator`), along with ES256 signing and a ≤20-minute
   lifetime — the values Apple requires. If you mint tokens yourself for the raw
@@ -231,15 +236,15 @@ variables.
 | `asc_testflight_build_status` | `app_id?` / `bundle_id?`, `version?` | why a build is (or isn't) available to testers: the build plus its internal/external beta states and per-locale "What to Test" notes, in one call |
 | `asc_list_beta_groups` | `app_id?` / `bundle_id?`, `limit?` | TestFlight groups: internal vs external, public link + cap, feedback enabled, auto-add-builds |
 | `asc_list_beta_testers` | `beta_group_id`, `limit?` | testers in a group, with invite type and state |
-| `asc_list_beta_feedback` | `app_id?` / `bundle_id?`, `kind?` (`crash` \| `screenshot`), `build_id?`, `device_model?`, `os_version?`, `limit?` | TestFlight tester feedback newest first — crash submissions with device state, or screenshots with the tester's comment and image URLs |
+| `asc_list_beta_feedback` | `app_id?` / `bundle_id?`, `kind?` (`crash` \| `screenshot`), `build_id?`, `device_model?`, `os_version?`, `limit?` | TestFlight tester feedback newest first — crash submissions with device state, or screenshots with the tester's comment and image URLs. A crash item's `id` is what `asc_get_beta_crash_log` takes |
 | `asc_list_customer_reviews` | `app_id?` / `bundle_id?`, `rating?`, `territory?`, `limit?` | App Store reviews newest first, filterable by star rating and storefront |
 | `asc_list_in_app_purchases` | `app_id?` / `bundle_id?`, `type?`, `state?`, `limit?` | consumables, non-consumables, and non-renewing subscriptions with product id, type, and review state; filter `state` (e.g. `REJECTED`, `DEVELOPER_ACTION_NEEDED`) to find what blocks a submission |
 | `asc_list_subscriptions` | `app_id?` / `bundle_id?`, `state?` | auto-renewable subscriptions by group, each group ordered from the highest level of service down; one request plus one per group |
-| `asc_list_diagnostic_signatures` | `build_id?` / `app_id?` / `bundle_id?`, `diagnostic_type?` (`HANGS` \| `LAUNCHES` \| `DISK_WRITES`), `limit?` | hang, slow-launch and disk-write signatures real devices reported against a build (crashes come from TestFlight feedback, below), with `weight` and a regression insight (falls back to the app's newest build) |
+| `asc_list_diagnostic_signatures` | `build_id?` / `app_id?` / `bundle_id?`, `diagnostic_type?` (`HANGS` \| `LAUNCHES` \| `DISK_WRITES`), `limit?` | hang, slow-launch and disk-write signatures real devices reported against a build (crashes come from TestFlight feedback, below), with `weight` and a regression insight. Given only the app, it reads the build live on the App Store, else the newest one approved for external TestFlight testing, else the newest processed build, and names it under `build`; `{"available": false}` when Apple holds no diagnostics for that build |
 | `asc_get_diagnostic_logs` | `signature_id`, `limit?`, `max_frames?` | the call stacks behind a signature, **reduced to the frames Apple blames** — symbol, binary, file + line where symbolicated — with each report's app/OS version and device. `totalFrames` says how much was elided |
-| `asc_get_beta_crash_log` | `feedback_id` | the symbolicated crash log attached to a TestFlight crash submission; `{"available": false}` while Apple is still attaching it |
+| `asc_get_beta_crash_log` | `feedback_id` | the symbolicated crash log attached to a TestFlight crash submission; `{"available": false}` with a note when Apple holds no log for it (still attaching, or never attached) |
 | `asc_perf_power_metrics` | `app_id?` / `bundle_id?`, `metric_type?`, `platform?`, `device_type?`, `raw?` | launch time, hang rate, memory, disk, battery from real devices: Apple's flagged regressions plus the newest measurement per percentile, with unit and goal band. `raw` returns the unreduced payload |
-| `asc_phased_release_status` | `version_id?` / `app_id?` / `bundle_id?` | staged-rollout state, which day of Apple's fixed 7-day schedule it is on, and the share of users that reaches; `{"configured": false}` for an immediate release |
+| `asc_phased_release_status` | `version_id?` / `app_id?` / `bundle_id?` | staged-rollout state, which day of Apple's fixed 7-day schedule it is on, and the share of users that reaches; `{"configured": false}` with a note when the version has no phased release |
 | `asc_review_details` | `app_id?` / `bundle_id?`, `version_id?` | what App Review and Beta App Review were told: contact, whether a demo account is required and its username, reviewer notes. Passwords are never returned |
 | `asc_list_app_infos` | `app_id?` / `bundle_id?`, `limit?` | the app-level listing records and their state — reviewed separately from a version, so an app can be `METADATA_REJECTED` while the version looks fine — plus computed age ratings |
 | `asc_signing_assets` | `within_days?`, `limit?` | certificates and profiles with expiry dates, flagging the expired, the soon-to-expire, and profiles Apple marked `INVALID`. The usual cause of "it signed last week and fails today" |
@@ -248,7 +253,7 @@ variables.
 | `asc_sales_report` | `report_date`, `vendor_number?`, `frequency?`, `report_type?`, `report_sub_type?`, `version?`, `max_rows?` | a Sales and Trends report as a bounded table. Vendor number comes from the argument or `$ASC_VENDOR_NUMBER`. **Needs a Finance/Sales-role key**, not the Team key the `ci*` tools want |
 | `asc_finance_report` | `report_date` (fiscal `YYYY-MM`), `vendor_number?`, `report_type?` (`FINANCIAL` \| `FINANCE_DETAIL`), `region_code?`, `max_rows?` | a Payments and Financial Reports month as a bounded table; `region_code` defaults to all regions (`ZZ`, or `Z1` for `FINANCE_DETAIL`). Returns `found: false` until the fiscal month closes. Needs a key with access to Payments and Financial Reports |
 | `asc_rate_limit_status` | — | this key's hourly rate-limit position before you start a broad scan |
-| `asc_api_get` | `path`, `query?` | **escape hatch**: any authenticated `GET` against `/v1/…` or `/v2/…`, returned verbatim — appInfos, prices, in-app purchases, subscriptions, users, devices, certificates, and anything Apple ships next. Read-only by construction; a `links.next` URL can be pasted straight back as `path` |
+| `asc_api_get` | `path`, `query?` | **escape hatch**: any authenticated `GET` against `/v1/…` or `/v2/…`, returned verbatim — appInfos, prices, in-app purchases, subscriptions, users, devices, certificates, and anything Apple ships next. Read-only by construction; a `links.next` URL can be pasted straight back as `path`. `query` is a JSON object such as `{"limit":5,"fields[apps]":["name","bundleId"]}` (arrays join with commas), a string holding one, or a query string; its keys win over the same keys inline |
 
 Every app-scoped tool accepts **either** `app_id` **or** `bundle_id` (the bundle id
 costs one lookup the first time it's seen; the answer is cached for the life of the
@@ -479,8 +484,11 @@ raw config):
 | `Missing App Store Connect credentials` | `ASC_KEY_ID` / `ASC_ISSUER_ID` / a key variable aren't set **in the client's config** — GUI apps don't inherit your shell environment. `ASC_PRIVATE_KEY_PATH` must be absolute and readable. |
 | `401` / `NOT_AUTHORIZED` | Key id and issuer id don't belong together, the key was revoked, or the `.p8` isn't the one for that key id. |
 | `403 FORBIDDEN` on `asc_ci_*` only | The key's role can't read Xcode Cloud. Use a Team key with Developer, App Manager, or Admin. |
-| `403` on `asc_sales_report` only | Sales reports need a key with Finance or Sales access (or Admin). |
+| `403` on `asc_sales_report` only | Sales reports need a Team key with Finance or Sales and Reports. |
+| `403` on `asc_finance_report` only | Finance reports need a Team key with Finance; Sales and Reports cannot read them. |
+| `403` on the analytics tools only | Analytics reports need Admin, Finance, or Sales and Reports. |
 | Server doesn't start from a GUI client | `command` isn't an absolute path. Use the output of `which app-store-connect-mcp`. |
+| `Argument 'x' must be …` | The host sent an argument with the wrong JSON type (for example `limit: "five"` or `failed_only: 1`). The tool refuses rather than run unfiltered; a numeric string for an integer, a number for an id, and `"true"`/`"false"` for a boolean are accepted. |
 | Write tool answers "set ASC_ENABLE_WRITES" | Working as intended — writes are opt-in. |
 | Calls slow down and a ⚠️ rate-limit block appears | The key is near Apple's hourly limit; requests pause at 90%. Narrow the investigation or wait. |
 

@@ -70,4 +70,40 @@ struct ASCErrorTests {
         let error = ASCError.invalidConfiguration(reason: "nope")
         #expect((error as any Error).localizedDescription == "Invalid configuration: nope")
     }
+
+    @Test("addingHint appends to the JSON:API detail and keeps the body a JSON:API document")
+    func addingHintToJSONBody() throws {
+        let error = ASCError.apiError(
+            statusCode: 403,
+            body: #"{"errors":[{"status":"403","code":"FORBIDDEN_ERROR","title":"Forbidden","detail":"Not allowed"}]}"#
+        )
+        let hinted = error.addingHint("Use a key with the Admin role.")
+        guard case .apiError(let statusCode, let body) = hinted else {
+            Issue.record("expected an API error")
+            return
+        }
+        #expect(statusCode == 403)
+        let root = try #require(try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any])
+        let first = try #require((root["errors"] as? [[String: Any]])?.first)
+        #expect(first["code"] as? String == "FORBIDDEN_ERROR")
+        #expect(first["detail"] as? String == "Not allowed. Use a key with the Admin role.")
+        #expect(hinted.localizedDescription == "App Store Connect API error (403): Forbidden: Not allowed. Use a key with the Admin role.")
+    }
+
+    @Test("addingHint appends to a plain body and leaves other cases alone")
+    func addingHintToPlainBody() {
+        let hinted = ASCError.apiError(statusCode: 404, body: "missing").addingHint("Try another id.")
+        guard case .apiError(404, let body) = hinted else {
+            Issue.record("expected the 404 kept")
+            return
+        }
+        #expect(body == "missing. Try another id.")
+        guard case .apiError(_, let emptyBody) = ASCError.apiError(statusCode: 500, body: " ").addingHint("Hint.") else {
+            Issue.record("expected an API error")
+            return
+        }
+        #expect(emptyBody == "Hint.")
+        let configuration = ASCError.invalidConfiguration(reason: "x").addingHint("ignored")
+        #expect(configuration.localizedDescription == "Invalid configuration: x")
+    }
 }

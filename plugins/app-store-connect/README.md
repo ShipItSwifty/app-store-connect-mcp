@@ -39,7 +39,9 @@ Install the plugin from Claude Code:
 
 When enabling the plugin, enter the key ID and issuer ID of an App Store Connect **Team** API
 key and select its `AuthKey_XXXX.p8` file. The Xcode Cloud (`ci*`) tools need Developer,
-App Manager, or Admin access; finance-only keys get 403 on them. A sales-report vendor number is
+App Manager, or Admin access; finance-only keys get 403 on them. The report tools need other
+roles: analytics needs Admin, Finance, or Sales and Reports; sales reports need Finance or Sales
+and Reports; finance reports need Finance. A sales-report vendor number is
 optional. Write tools are off by default; enable them explicitly when you need them.
 The plugin supplies its configured credentials and write setting to the server rather than
 using credentials inherited from your shell.
