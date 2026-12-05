@@ -55,7 +55,7 @@ coverage climbs, don't lower it without a reason.
   was held below 5.0.0 until jwt-kit and apple/swift-certificates accepted 5.x; if a
   bump fails to resolve, check those two before touching the pin.
 - **The MCP SDK is vendored** at `Vendor/swift-sdk` (upstream 0.12.1 plus local patches),
-  built as the package-private `MCP` target. It carries the decoding fix for
+  built as the internal `AppStoreConnectMCPSDK` target. It carries the decoding fix for
   object-valued experimental capabilities that Codex sends (`ExperimentalCapabilitiesTests`)
   and server support for the `2026-07-28` revision; `Vendor/swift-sdk/README.md` lists
   every local change. Return to upstream once a release carries both.

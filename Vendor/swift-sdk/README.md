@@ -32,11 +32,11 @@ capability fix and the server behavior this project uses.
   Client/server capability models can carry an `extensions` map; this project
   advertises no optional extensions.
 
-The App Store Connect executable exposes tools, resources, and prompts over
-stdio. No HTTP listener, subscriptions, MRTR interactions, MCP Apps, or Tasks
-extension has been added. Core server-initiated interaction APIs are rejected
-inside modern handlers rather than sending legacy requests to a modern client.
-App Store Connect's server does not depend on those APIs.
+The server executable in this package runs over stdio. No HTTP listener,
+subscriptions, MRTR interactions, MCP Apps, or Tasks extension has been added.
+Core server-initiated interaction APIs are rejected inside modern handlers rather
+than sending legacy requests to a modern client. The server does not depend on
+those APIs.
 
 The reusable changes should be proposed to
 [modelcontextprotocol/swift-sdk](https://github.com/modelcontextprotocol/swift-sdk)
@@ -44,8 +44,10 @@ with their protocol contract checks. They have not been submitted upstream.
 
 ## Package integration
 
-The root package builds these sources as its internal `MCP` target. It mirrors
-this SDK's SystemPackage, Logging, and platform-conditional EventSource dependencies.
+The root package builds these sources as an internal target with a package-specific
+module name, so a consumer that also depends on the upstream SDK, or on another
+package that vendors it, sees no duplicate `MCP` module. It mirrors this SDK's
+SystemPackage, Logging, and platform-conditional EventSource dependencies.
 Do not restore a `.package(path:)` dependency: SwiftPM rejects local package
 dependencies when a downstream consumer selects a semantic version of this package.
 The nested manifest remains available for standalone SDK development.
