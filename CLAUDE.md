@@ -77,6 +77,9 @@ coverage climbs, don't lower it without a reason.
   sales report would read as a short one.
 - **Apple `.p8` keys don't parse through swift-asn1 1.x.** `JWTGenerator` falls back
   to scanning the DER for the private scalar; don't "simplify" that away.
+- **Every request goes through `session.cancellationSafeData(for:)`.** On Linux, cancelling
+  `data(for:)` blocks on the work queue under the task's status lock and deadlocks a request
+  cancelled as it completes; an `onCancel` never calls `task.cancel()` directly.
 
 ## Layout
 

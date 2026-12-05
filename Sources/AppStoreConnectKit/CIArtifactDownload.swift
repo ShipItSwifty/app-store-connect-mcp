@@ -25,7 +25,7 @@ extension AppStoreConnectClient {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
 
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.cancellationSafeData(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw ASCError.apiError(statusCode: 0, body: "Invalid response type for artifact download")
         }
