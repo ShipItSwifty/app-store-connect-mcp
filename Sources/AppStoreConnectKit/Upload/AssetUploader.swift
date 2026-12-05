@@ -116,7 +116,7 @@ public struct AssetUploader: Sendable {
         request.httpBody = partData
         request.setValue(String(partData.count), forHTTPHeaderField: "Content-Length")
 
-        let (_, response) = try await session.data(for: request)
+        let (_, response) = try await session.cancellationSafeData(for: request)
 
         guard let httpResponse = response as? HTTPURLResponse else {
             throw ASCError.uploadFailed(asset: fileName, reason: "Invalid response type")

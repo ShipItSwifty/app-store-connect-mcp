@@ -9,6 +9,10 @@ import FoundationNetworking
 /// A canned HTTP response for `MockURLProtocol`.
 enum MockHTTPResponse: Sendable {
     case response(statusCode: Int, headers: [String: String], body: Data)
+    /// Fails the request with a transport error instead of answering it.
+    case failure(URLError.Code)
+    /// Never answers: the request stays in flight until it is cancelled.
+    case stall
 
     static func json(_ object: Any, statusCode: Int = 200) -> MockHTTPResponse {
         let data = try! JSONSerialization.data(withJSONObject: object)
@@ -260,6 +264,15 @@ final class MockURLProtocol: URLProtocol {
             return
         }
         let response = handler(request)
+        switch response {
+        case .stall:
+            return
+        case .failure(let code):
+            client?.urlProtocol(self, didFailWithError: URLError(code))
+            return
+        case .response:
+            break
+        }
         guard
             let http = HTTPURLResponse(
                 url: request.url!,

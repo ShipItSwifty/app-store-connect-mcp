@@ -338,6 +338,10 @@ public actor AppStoreConnectClient {
 
     /// Sends a request, retrying transient failures, and returns the raw 2xx body.
     ///
+    /// The request goes through `URLSession.cancellationSafeData(for:)`, so cancelling the
+    /// calling task cannot deadlock on swift-corelibs-foundation. A cancelled request throws
+    /// `URLError(.cancelled)` and is not retried.
+    ///
     /// - Throws: ``ASCError/apiError(statusCode:body:)`` on a non-2xx response that the
     ///   retry policy did not (or could no longer) retry.
     private func performData(_ request: URLRequest) async throws -> (data: Data, statusCode: Int) {
@@ -347,7 +351,16 @@ public actor AppStoreConnectClient {
 
             logger.debug("ASC API \(request.httpMethod ?? "GET") \(request.url?.path ?? "")")
 
-            let (data, response) = try await session.data(for: request)
+            let data: Data
+            let response: URLResponse
+            do {
+                (data, response) = try await session.cancellationSafeData(for: request)
+            } catch let error as URLError where error.code == .cancelled {
+                // A cancelled request is the caller giving up, not a transient failure:
+                // it surfaces unchanged and is never retried.
+                logger.debug("ASC API \(request.httpMethod ?? "GET") \(request.url?.path ?? "") cancelled")
+                throw error
+            }
 
             guard let httpResponse = response as? HTTPURLResponse else {
                 throw ASCError.apiError(statusCode: 0, body: "Invalid response type")
