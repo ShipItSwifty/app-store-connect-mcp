@@ -16,27 +16,36 @@ import FoundationNetworking
 /// request that threw, a task group child, a cancelled tool call) therefore hangs both threads.
 ///
 /// ``run(_:)`` instead creates the task with a completion handler, so the response is delivered
-/// on the session's delegate queue, resumes the continuation from that handler only, and hands
-/// `cancel()` to a Dispatch queue so it never runs under the runtime's lock. Every request this
-/// module sends goes through it on swift-corelibs-foundation, via
-/// `URLSession.cancellationSafeData(for:)`.
+/// on the session's delegate queue, resumes the continuation from the first completion only, and
+/// hands `cancel()` to a Dispatch queue so it never runs under the runtime's lock. It records the
+/// task for its cancellation handler only after resuming it, so a cancel never reaches a task that
+/// has not started. Every request this module sends goes through it on swift-corelibs-foundation,
+/// via `URLSession.cancellationSafeData(for:)`.
 enum CancellationSafeRequest {
     /// The completion handler a `URLSession` task factory receives.
     typealias Completion = @Sendable (Data?, URLResponse?, (any Error)?) -> Void
 
     /// Creates a task with `makeTask`, resumes it, and returns its body and response.
     ///
-    /// The continuation is resumed exactly once, from the task's completion handler, except when
+    /// The continuation is resumed exactly once, from the task's first completion, except when
     /// the awaiting task is already cancelled before any task is created: then no request is sent
-    /// and `URLError(.cancelled)` is thrown. A cancellation that arrives while the request runs,
-    /// or between creating the task and recording it, cancels the `URLSessionTask` off the
-    /// runtime's lock; the request then completes with `URLError(.cancelled)`, or with its
-    /// response if that was already on its way. A cancellation after completion does nothing.
+    /// and `URLError(.cancelled)` is thrown. A session whose delegate queue runs operations
+    /// concurrently can deliver a second completion for a task cancelled as it completes; that
+    /// one is dropped. swift-corelibs-foundation 6.3 still traps on its own then, removing the
+    /// task from its registry twice, so a session there needs a serial delegate queue.
+    ///
+    /// The task is resumed before it is recorded for the cancellation handler, so a cancellation
+    /// that arrives while the request runs, or between creating the task and recording it,
+    /// cancels the task off the runtime's lock and only after it has started. The request then
+    /// completes with `URLError(.cancelled)`, or with its response if that was already on its
+    /// way. A cancellation after completion does nothing.
     ///
     /// - Parameter makeTask: Creates, without resuming, the task for the request, passing the
     ///   given completion handler to `URLSession`. Called at most once.
     /// - Returns: The response body (empty when the session reports none) and the response.
-    static func run(_ makeTask: (@escaping Completion) -> URLSessionTask) async throws -> (Data, URLResponse) {
+    static func run<RequestTask: CancellableRequestTask>(
+        _ makeTask: (@escaping Completion) -> RequestTask
+    ) async throws -> (Data, URLResponse) {
         let state = RequestState()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -45,7 +54,7 @@ enum CancellationSafeRequest {
                     return
                 }
                 let task = makeTask { data, response, error in
-                    state.finish()
+                    guard state.finish() else { return }
                     if let error {
                         continuation.resume(throwing: error)
                     } else if let response {
@@ -54,9 +63,8 @@ enum CancellationSafeRequest {
                         continuation.resume(throwing: URLError(.badServerResponse))
                     }
                 }
-                let cancelledMeanwhile = !state.attach(task)
                 task.resume()
-                if cancelledMeanwhile {
+                if !state.attach(task) {
                     cancel(task)
                 }
             }
@@ -74,12 +82,25 @@ enum CancellationSafeRequest {
     /// which must not happen while the runtime holds the cancelled task's status lock.
     ///
     /// - Parameter task: The task to cancel. Cancelling a finished task does nothing.
-    static func cancel(_ task: URLSessionTask) {
+    static func cancel(_ task: some CancellableRequestTask) {
         DispatchQueue.global().async {
             task.cancel()
         }
     }
 }
+
+/// The task ``CancellationSafeRequest/run(_:)`` sends a request with: a `URLSessionTask` for
+/// every request this module sends.
+protocol CancellableRequestTask: Sendable {
+    /// Starts the request.
+    func resume()
+
+    /// Stops the request; a task that has not completed then completes with
+    /// `URLError(.cancelled)`.
+    func cancel()
+}
+
+extension URLSessionTask: CancellableRequestTask {}
 
 /// Where one ``CancellationSafeRequest/run(_:)`` call is, shared by its body, its completion
 /// handler, and its cancellation handler.
@@ -87,13 +108,13 @@ enum CancellationSafeRequest {
 /// The lock only guards this state: no method calls into `URLSession` while holding it.
 private final class RequestState: Sendable {
     private enum Phase {
-        /// No `URLSessionTask` is recorded yet and nothing has been cancelled.
+        /// No task is recorded yet and nothing has been cancelled.
         case waiting
-        /// The task is recorded and has not completed.
-        case running(URLSessionTask)
+        /// The task is resumed and recorded and has not completed.
+        case running(any CancellableRequestTask)
         /// The awaiting task was cancelled before the request completed.
         case cancelled
-        /// The completion handler ran.
+        /// The task completed; a later completion for it is dropped.
         case finished
     }
 
@@ -107,9 +128,10 @@ private final class RequestState: Sendable {
         }
     }
 
-    /// Records the task about to be resumed. Returns `false` when the awaiting task was cancelled
-    /// in the meantime, so the caller cancels the task once it is running.
-    func attach(_ task: URLSessionTask) -> Bool {
+    /// Records the task once it has been resumed, so a cancellation from now on cancels it.
+    /// Returns `false` when the awaiting task was cancelled in the meantime, so the caller cancels
+    /// the task itself. A task that has already completed is not recorded.
+    func attach(_ task: any CancellableRequestTask) -> Bool {
         phase.withLock { phase in
             switch phase {
             case .waiting:
@@ -124,12 +146,19 @@ private final class RequestState: Sendable {
     }
 
     /// Marks the request complete, releasing the task so a later cancellation finds nothing.
-    func finish() {
-        phase.withLock { $0 = .finished }
+    ///
+    /// Returns `true` for the first completion only: the caller resumes the continuation then,
+    /// and drops any later completion the session delivers for the same task.
+    func finish() -> Bool {
+        phase.withLock { phase in
+            if case .finished = phase { return false }
+            phase = .finished
+            return true
+        }
     }
 
     /// Marks the request cancelled and returns the running task to cancel, if there is one.
-    func cancel() -> URLSessionTask? {
+    func cancel() -> (any CancellableRequestTask)? {
         phase.withLock { phase in
             switch phase {
             case .waiting:

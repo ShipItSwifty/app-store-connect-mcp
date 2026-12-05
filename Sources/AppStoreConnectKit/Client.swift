@@ -72,7 +72,10 @@ public actor AppStoreConnectClient {
     ///   - issuerID: The Issuer ID from App Store Connect.
     ///   - privateKeyData: Raw `.p8` private key contents.
     ///   - serverURL: Optional proxy server URL (for use with `shipit-server`).
-    ///   - session: URL session used for outbound HTTP requests.
+    ///   - session: URL session used for outbound HTTP requests. On Linux its delegate queue must
+    ///     be serial, as it is for `URLSession.shared` and `URLSession(configuration:)`: with a
+    ///     concurrent one, Foundation can terminate the process when a request is cancelled as
+    ///     it completes. Apple platforms are not affected.
     ///   - tokenProvider: Optional auth token provider used instead of `JWTGenerator`.
     ///   - retryPolicy: How `429`/`5xx` responses are retried. Pass ``TransientRetryPolicy/disabled``
     ///     to perform every request exactly once.

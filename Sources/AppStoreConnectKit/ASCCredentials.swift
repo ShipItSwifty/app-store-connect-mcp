@@ -61,7 +61,10 @@ extension AppStoreConnectClient {
     /// - Parameters:
     ///   - credentials: The API key credentials.
     ///   - serverURL: Optional proxy base URL. Defaults to Apple's API host.
-    ///   - session: URL session used for outbound HTTP requests.
+    ///   - session: URL session used for outbound HTTP requests. On Linux its delegate queue must
+    ///     be serial, as it is for `URLSession.shared` and `URLSession(configuration:)`: with a
+    ///     concurrent one, Foundation can terminate the process when a request is cancelled as
+    ///     it completes. Apple platforms are not affected.
     ///   - retryPolicy: How transient API failures are retried. Use
     ///     ``TransientRetryPolicy/disabled`` to make each request once.
     ///   - rateLimiter: Paces requests once the hourly budget runs low. Share one

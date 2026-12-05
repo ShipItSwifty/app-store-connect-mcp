@@ -79,7 +79,9 @@ coverage climbs, don't lower it without a reason.
   to scanning the DER for the private scalar; don't "simplify" that away.
 - **Every request goes through `session.cancellationSafeData(for:)`.** On Linux, cancelling
   `data(for:)` blocks on the work queue under the task's status lock and deadlocks a request
-  cancelled as it completes; an `onCancel` never calls `task.cancel()` directly.
+  cancelled as it completes; an `onCancel` never calls `task.cancel()` directly. A caller's
+  session there needs a serial delegate queue: a concurrent one lets Foundation complete a
+  task twice and trap, which the helper cannot prevent (the `session` docs say so).
 
 ## Layout
 
