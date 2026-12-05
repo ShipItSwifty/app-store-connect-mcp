@@ -66,6 +66,28 @@ coverage climbs, don't lower it without a reason.
   rather than guessed from the name.
 - **`/v1/apps/{id}/builds` rejects `sort`; `/v1/builds?filter[app]=` accepts it.** The
   nested collection has no defined order, so `builds(appID:)` goes through the flat one.
+- **`/v1/certificates` and `/v1/profiles` reject `sort=expirationDate`** with a 400 (the
+  documented certificate sorts are `displayName`, `certificateType`, `serialNumber`, `id`).
+  `certificates(limit:)` sends no sort and orders by expiry client-side.
+  Apple's OpenAPI spec (`app-store-connect-openapi-specification.zip` on
+  developer.apple.com) lists every endpoint's allowed `sort`/`filter` values; check a new
+  query against it rather than guessing.
+- **Unset to-one relationships answer `200` with `"data": null`**, not a 404 (a version
+  with no phased release, no review detail, a crash submission with no log). Read them
+  with `getToOne`/`optionalResource`, which return `nil`; `ASCResponse` keeps `data`
+  required for resources read by id.
+- **Some endpoints refuse `Accept: application/json` with a 406.** `perfPowerMetrics`
+  wants `application/vnd.apple.xcode-metrics+json`, `diagnosticSignatures/{id}/logs`
+  wants `application/vnd.apple.diagnostic-logs+json`, and `salesReports`/`financeReports`
+  answer `application/a-gzip`. `AppStoreConnectClient.acceptedMediaType(forPath:)` picks
+  the header from the path, so `asc_api_get` and pagination get it too.
+- **Report endpoints need their own key roles**, like the `ci*` ones: analytics needs
+  Admin, Finance, or Sales and Reports (creating a request needs Admin); sales reports a
+  Team key with Finance or Sales and Reports; finance reports a Team key with Finance.
+  `AccessRequirement` holds the wording appended to their 403s.
+- **`GET /v1/builds/{id}/diagnosticSignatures` answers 404 for a build Apple holds no
+  diagnostics for.** The tool reports that as `available: false`, names the build it
+  picked, and prefers the build live on the App Store over the newest upload.
 - **Retries are on by default** (`TransientRetryPolicy`: 429 + 5xx, `Retry-After`
   honoured, `GET`-only for 5xx). Test helpers pass `.disabled` — a retry would eat the
   next queued mock response and add real backoff sleeps to the suite.
@@ -109,6 +131,12 @@ coverage climbs, don't lower it without a reason.
   advertise, or a prompt names a write tool — rename a tool and they must follow.
 - `plugins/app-store-connect/skills/app-store-connect/SKILL.md` — the Claude Code skill; same playbooks as the
   prompts, in more depth. Keep the two in step when a workflow changes.
+- **Tool arguments are read strictly** (`ToolArguments`). A value present with the wrong
+  JSON type throws, naming the argument, instead of reading as absent: a dropped filter
+  runs the tool unfiltered, as `asc_api_get` once did with an object `query`. Only a
+  numeric string for an integer, an integral number for a string, and `"true"`/`"false"`
+  for a boolean are coerced; `null` and `""` mean "not provided". A new argument shape
+  is a new `ToolArgument.Kind` with its own schema, like `queryParameters`.
 - **Tool output is compact JSON** (`CITools.json`: sorted keys, no pretty-printing), and
   `asc_api_get` passes Apple's body through verbatim. Tests assert on `"key":value`
   with no spaces.

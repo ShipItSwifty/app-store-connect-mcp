@@ -25,7 +25,10 @@ enum ReportingTools {
                 (APP_USAGE, APP_STORE_ENGAGEMENT, COMMERCE, FRAMEWORK_USAGE, PERFORMANCE). \
                 Reports only exist under a request, and data starts the day after a request \
                 is created — {"requests": []} means nobody has set one up yet, which \
-                asc_create_analytics_report_request fixes. Pass either app_id or bundle_id.
+                asc_create_analytics_report_request fixes. Pass either app_id or bundle_id. \
+                NOTE: analytics needs an API key with the Admin, Finance, or Sales and Reports \
+                role; a key that reads apps, builds, TestFlight and Xcode Cloud fine without \
+                one of those roles gets a 403 here.
                 """,
             arguments: [
                 .string("app_id", "App Store Connect app id (or pass bundle_id)."),
@@ -39,8 +42,8 @@ enum ReportingTools {
             let appID = try await AppStoreTools.resolveAppID(args, client: client)
             let requests = try await client.analyticsReportRequests(appID: appID).data
 
-            let category = args.string("category")
-            let limit = args.int("limit", default: 200)
+            let category = try args.string("category")
+            let limit = try args.int("limit", default: 200)
             // One reports lookup per request, issued together and reassembled in the
             // order Apple listed the requests.
             let reportsByIndex = try await withThrowingTaskGroup(of: (Int, [ASCAnalyticsReport]).self) { group in
@@ -71,7 +74,7 @@ enum ReportingTools {
                 inflates it. Returns the column names, up to 'max_rows' rows, and the total \
                 row count. Returns {"found": false} when the app has no report request, no \
                 matching report, or no data yet — all normal states. Pass either app_id or \
-                bundle_id.
+                bundle_id. Needs an API key with the Admin, Finance, or Sales and Reports role.
                 """,
             arguments: [
                 .string("app_id", "App Store Connect app id (or pass bundle_id)."),
@@ -107,21 +110,22 @@ enum ReportingTools {
                 API; it can also come from the ASC_VENDOR_NUMBER environment variable. \
                 Returns {"found": false} when Apple has no report for that date, which is \
                 the normal answer for a day with no sales or one not yet processed. \
-                NOTE: this endpoint needs an API key with the Finance or Sales role — a Team \
-                key that reads Xcode Cloud fine will get a 403 here.
+                NOTE: this needs a Team API key with the Finance or Sales and Reports role; a \
+                key that reads Xcode Cloud fine without one of those roles gets a 403 here, and \
+                Individual keys cannot read it.
                 """,
             arguments: [
                 .string("report_date", "YYYY-MM-DD (daily), a Sunday (weekly), YYYY-MM (monthly), or YYYY.", required: true),
                 .string("vendor_number", "Vendor number. Defaults to $ASC_VENDOR_NUMBER."),
                 .string("frequency", "DAILY (default), WEEKLY, MONTHLY, or YEARLY."),
                 .string("report_type", "SALES (default), SUBSCRIPTION, SUBSCRIPTION_EVENT, SUBSCRIBER, …"),
-                .string("report_sub_type", "SUMMARY (default), DETAILED, or OPT_IN."),
+                .string("report_sub_type", "SUMMARY (default) or DETAILED, as the report type allows."),
                 .string("version", "Report version, e.g. 1_0 for SALES or 1_3 for SUBSCRIPTION."),
                 .integer("max_rows", "Max data rows to return (default 100)."),
             ],
             outputSchema: CITools.salesReportOutputSchema
         ) { args, makeClient in
-            guard let vendorNumber = args.string("vendor_number") ?? environmentVendorNumber() else {
+            guard let vendorNumber = try args.string("vendor_number") ?? environmentVendorNumber() else {
                 throw ASCError.invalidConfiguration(
                     reason: """
                         Missing vendor number. Pass 'vendor_number', or set ASC_VENDOR_NUMBER. \
@@ -150,8 +154,9 @@ enum ReportingTools {
                 currency, FINANCE_DETAIL for transaction-level detail. Apple's fiscal months \
                 don't line up with calendar months, and a month appears only after it \
                 closes; {"found": false} is the normal answer before then. Needs the vendor \
-                number ('vendor_number' or ASC_VENDOR_NUMBER). NOTE: needs an API key with \
-                access to Payments and Financial Reports — other keys get a 403 here.
+                number ('vendor_number' or ASC_VENDOR_NUMBER). NOTE: needs a Team API key \
+                with the Finance role; a Sales and Reports key cannot read finance reports, and \
+                other keys get a 403 here.
                 """,
             arguments: [
                 .string("report_date", "Fiscal month, YYYY-MM.", required: true),
@@ -165,7 +170,7 @@ enum ReportingTools {
             ],
             outputSchema: CITools.salesReportOutputSchema
         ) { args, makeClient in
-            guard let vendorNumber = args.string("vendor_number") ?? environmentVendorNumber() else {
+            guard let vendorNumber = try args.string("vendor_number") ?? environmentVendorNumber() else {
                 throw ASCError.invalidConfiguration(
                     reason: """
                         Missing vendor number. Pass 'vendor_number', or set ASC_VENDOR_NUMBER. \

@@ -266,4 +266,84 @@ struct DiagnosticsAPITests {
         #expect(sent.contains("/v1/apps/123/perfPowerMetrics"))
         #expect(sent.contains("LAUNCH"))
     }
+
+    /// Answers like App Store Connect: `406` unless `Accept` is the media type the path
+    /// is served as, and `body` otherwise.
+    private func servedOnlyAs(_ mediaType: String, _ body: [String: Any]) -> AppStoreConnectClient {
+        let served = MockHTTPResponse.json(body)
+        return makeClientAnswering { request in
+            guard request.value(forHTTPHeaderField: "Accept") == mediaType else {
+                return .json(
+                    [
+                        "errors": [
+                            [
+                                "status": "406", "code": "NOT_ACCEPTABLE", "title": "Not Acceptable",
+                                "detail": "The provided Accept header is not supported for this request",
+                            ]
+                        ]
+                    ],
+                    statusCode: 406
+                )
+            }
+            return served
+        }
+    }
+
+    @Test("perfPowerMetrics() asks for the metrics media type Apple requires")
+    func perfPowerMetricsAccept() async throws {
+        let client = servedOnlyAs(
+            "application/vnd.apple.xcode-metrics+json",
+            ["version": "1.0", "productData": [["platform": "IOS"]]]
+        )
+        let metrics = try await client.perfPowerMetrics(appID: "1234567890", platform: "IOS")
+        #expect(metrics.productData?.first?.platform == "IOS")
+        let raw = try await client.getRaw("/v1/builds/1234567890/perfPowerMetrics")
+        #expect(!raw.isEmpty)
+    }
+
+    @Test("diagnosticLogs() asks for the diagnostic-logs media type Apple requires")
+    func diagnosticLogsAccept() async throws {
+        let client = servedOnlyAs(
+            "application/vnd.apple.diagnostic-logs+json",
+            ["version": "1.0", "productData": [["signatureId": "sig-1"]]]
+        )
+        let logs = try await client.diagnosticLogs(signatureID: "sig-1")
+        #expect(logs.productData?.first?.signatureId == "sig-1")
+    }
+
+    @Test("betaCrashLog() reads Apple's 404 for a missing log, and data null, as no log")
+    func betaCrashLogMissing() async throws {
+        let client = makeClient(responses: [
+            .error(
+                statusCode: 404,
+                body: #"{"errors":[{"status":"404","code":"NOT_FOUND","title":"The specified resource does not exist","#
+                    + #""detail":"There is no resource of type 'betaCrashLogs' with id '1234567890'"}]}"#
+            ),
+            .json(["data": NSNull(), "links": ["self": "https://api.example.test/v1/betaCrashLogs"]]),
+        ])
+        #expect(try await client.betaCrashLog(feedbackID: "1234567890") == nil)
+        #expect(try await client.betaCrashLog(feedbackID: "1234567890") == nil)
+    }
+
+    @Test("betaCrashLog() still throws, with the id it takes, when the submission does not exist")
+    func betaCrashLogUnknownSubmission() async throws {
+        let observed = LockedBox<[String]>([])
+        let client = makeClientRecording(
+            observedPaths: observed,
+            responses: [
+                .error(
+                    statusCode: 404,
+                    body:
+                        #"{"errors":[{"status":"404","detail":"There is no resource of type 'betaFeedbackCrashSubmissions' with id 'x'"}]}"#
+                )
+            ]
+        )
+        do {
+            _ = try await client.betaCrashLog(feedbackID: "x")
+            Issue.record("expected the 404 to surface")
+        } catch let error as ASCError {
+            #expect(error.localizedDescription.contains("Pass the id of a betaFeedbackCrashSubmissions resource"))
+        }
+        #expect(observed.value == ["/v1/betaFeedbackCrashSubmissions/x/crashLog"])
+    }
 }

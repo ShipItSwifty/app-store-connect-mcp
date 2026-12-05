@@ -288,7 +288,7 @@ public actor AppStoreConnectClient {
     ) async throws -> URLRequest {
         var request = URLRequest(url: url)
         request.httpMethod = method
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(Self.acceptedMediaType(forPath: url.path), forHTTPHeaderField: "Accept")
 
         let token: String
         if let tokenProvider {
@@ -305,6 +305,55 @@ public actor AppStoreConnectClient {
         }
 
         return request
+    }
+
+    /// The `Accept` value App Store Connect requires for a request path.
+    ///
+    /// Almost every endpoint answers `application/json`, but a few document their own
+    /// media type and answer anything else with `406 Not Acceptable`: the power and
+    /// performance metrics (`application/vnd.apple.xcode-metrics+json`), a diagnostic
+    /// signature's logs (`application/vnd.apple.diagnostic-logs+json`), and the gzipped
+    /// sales and finance reports (`application/a-gzip`). Matching on the path rather
+    /// than on the caller means the raw passthrough and pagination get it right too.
+    static func acceptedMediaType(forPath path: String) -> String {
+        let components = path.split(separator: "/").map(String.init)
+        // A proxy `serverURL` can prefix the path, so match from the API version on.
+        guard let versionIndex = components.firstIndex(where: { $0 == "v1" || $0 == "v2" }) else {
+            return "application/json"
+        }
+        let resource = Array(components[(versionIndex + 1)...])
+        switch resource.count {
+        case 1 where resource[0] == "salesReports" || resource[0] == "financeReports":
+            return "application/a-gzip"
+        case 3 where resource[2] == "perfPowerMetrics" && (resource[0] == "apps" || resource[0] == "builds"):
+            return "application/vnd.apple.xcode-metrics+json"
+        case 3 where resource[0] == "diagnosticSignatures" && resource[2] == "logs":
+            return "application/vnd.apple.diagnostic-logs+json"
+        default:
+            return "application/json"
+        }
+    }
+
+    /// Performs a GET against a to-one relationship and returns its resource, or `nil`
+    /// when the relationship is not set.
+    ///
+    /// App Store Connect answers an unset to-one relationship (no phased release, no
+    /// review detail filled in) with `200` and `{"data": null}`, which a required
+    /// `data` cannot decode. An empty 2xx body is read the same way. Use this only for
+    /// relationships that can be unset; a resource read by id keeps the strict
+    /// ``ASCResponse`` decoding.
+    func getToOne<T: Decodable & Sendable>(_ path: String) async throws -> T? {
+        let request = try await buildRequest(method: "GET", path: path, query: [:], body: nil as EmptyBody?)
+        let (data, _) = try await performData(request)
+        guard !data.isEmpty else {
+            logger.debug("ASC API \(path) answered an empty body; reading the relationship as unset")
+            return nil
+        }
+        let envelope: NullableResourceEnvelope<T> = try decode(data, for: request)
+        if envelope.data == nil {
+            logger.debug("ASC API \(path) answered data null; the relationship is unset")
+        }
+        return envelope.data
     }
 
     private func perform<T: Decodable & Sendable>(_ request: URLRequest) async throws -> T {
@@ -326,6 +375,11 @@ public actor AppStoreConnectClient {
             return result
         }
 
+        return try decode(data, for: request)
+    }
+
+    /// Decodes a 2xx body, naming the request and the target type when it does not fit.
+    private func decode<T: Decodable>(_ data: Data, for request: URLRequest) throws -> T {
         do {
             return try decoder.decode(T.self, from: data)
         } catch let decodingError as DecodingError {

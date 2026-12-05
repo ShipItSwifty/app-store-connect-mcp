@@ -17,7 +17,13 @@ every call spends the key's hourly rate limit.
   improvise API calls with curl.
 - A `403 FORBIDDEN` on `asc_ci_*` tools while app tools work means the key lacks an
   Xcode Cloud role — it needs a **Team key** with Developer, App Manager, or Admin.
-  `asc_sales_report` is different: it needs Finance or Sales access (or Admin).
+- The report tools need roles of their own, and a key that reads apps, builds,
+  TestFlight and Xcode Cloud fine gets a 403 on them without one: analytics
+  (`asc_list_analytics_reports`, `asc_get_analytics_report`) needs **Admin**,
+  **Finance**, or **Sales and Reports**, and creating a report request needs Admin;
+  `asc_sales_report` needs a Team key with **Finance** or **Sales and Reports**;
+  `asc_finance_report` needs a Team key with **Finance**. The 403 names the role; tell
+  the user which key to use rather than retrying.
 - A `401` usually means a wrong key id / issuer id pairing or an unreadable `.p8`.
 - Every app-scoped tool takes `bundle_id` **or** `app_id`. Prefer `app_id` once you
   have it (the bundle id costs a lookup each call). `asc_ci_latest_failure` takes only
@@ -78,12 +84,19 @@ Answer internal and external availability separately.
 ### "What's crashing or hanging?"
 
 1. **Crashes** come from TestFlight: `asc_list_beta_feedback` with `kind: crash`, then
-   `asc_get_beta_crash_log` for the most recent or most repeated submissions. Crash
+   `asc_get_beta_crash_log` with an item's `id` as `feedback_id`, for the most recent
+   or most repeated submissions. `{"available": false}` means Apple holds no log for
+   that submission (logs arrive late, and some never do); try the next one. Crash
    logs from App Store users are not in the API (Xcode Organizer only) — say so if
    that's what the user needs.
 2. **Hangs, slow launches, excessive disk writes**: `asc_list_diagnostic_signatures`
    (`diagnostic_type`: `HANGS`, `LAUNCHES`, or `DISK_WRITES`; omit for all) — ranked by
-   `weight`, with regression insights. Then `asc_get_diagnostic_logs` for the top two
+   `weight`, with regression insights. Given only the app, it reads the build live on
+   the App Store, else the newest one approved for external TestFlight testing, else
+   the newest processed build; `build` names it (version, build number, id) and why.
+   `{"available": false}` means Apple holds no diagnostics for that build, which is
+   normal for one few devices ran; say which build it was and offer another
+   `build_id` from `asc_list_builds`. Then `asc_get_diagnostic_logs` for the top two
    or three. Frames are already reduced to the ones Apple blames; symbolicated app
    frames with file:line are the lead.
 3. `asc_perf_power_metrics` for launch / hang / memory regressions by release.
@@ -100,8 +113,8 @@ Say when stacks are unsymbolicated rather than guessing at a cause.
 - **Revenue**: `asc_sales_report` for units and sales by day/week/month,
   `asc_finance_report` for proceeds by Apple fiscal month. Fiscal months don't match
   calendar months and appear only after they close, so `found: false` for the current
-  month is expected. Both need the vendor number; a 403 means the key lacks access to
-  Sales or Payments and Financial Reports.
+  month is expected. Both need the vendor number; a 403 means the key lacks the role
+  (Finance or Sales and Reports for sales, Finance for finance).
 
 ### Release health
 
@@ -125,13 +138,18 @@ fetching a whole report.
 reports under each; `asc_get_analytics_report` fetches one report's newest data as a
 bounded table. If nothing is set up yet, the app needs a report request first
 (`asc_create_analytics_report_request`, a write tool), and Apple takes a day or more to
-produce the first data — say so rather than retrying.
+produce the first data — say so rather than retrying. A 403 here means the key has
+none of Admin, Finance, or Sales and Reports.
 
 ## Anything else
 
 `asc_api_get` performs any `GET` under `/v1/` or `/v2/` and returns Apple's JSON
 verbatim. Keep payloads small with `fields[<type>]`, `limit`, and `include`; paste a
-`links.next` URL back as `path` to page. Check Apple's docs for attribute types rather
+`links.next` URL back as `path` to page. Query parameters go inline on `path` or in
+`query` as a JSON object, for example
+`{"limit": 5, "filter[platform]": "IOS", "fields[apps]": ["name", "bundleId"]}` (an
+array joins with commas); a key in `query` wins over the same key inline. An argument
+of the wrong type is refused with a message naming it, never silently ignored. Check Apple's docs for attribute types rather
 than guessing from the name.
 
 ## Rate limit

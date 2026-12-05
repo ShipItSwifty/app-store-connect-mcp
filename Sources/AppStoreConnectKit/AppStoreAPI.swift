@@ -96,8 +96,23 @@ extension AppStoreConnectClient {
 
     /// Reads a build's TestFlight distribution state — the answer to "the build
     /// uploaded fine, so why can't my testers install it?".
+    ///
+    /// Throws when App Store Connect answers `"data": null`; use
+    /// ``buildBetaDetailIfPresent(buildID:)`` to read that as `nil` instead.
     public func buildBetaDetail(buildID: String) async throws -> ASCResponse<ASCBuildBetaDetail> {
         try await get("/v1/builds/\(buildID)/buildBetaDetail")
+    }
+
+    /// Reads a build's TestFlight distribution state, or `nil` when App Store Connect
+    /// holds none for the build.
+    ///
+    /// `GET /v1/builds/{id}/buildBetaDetail` is a to-one relationship, which App Store
+    /// Connect answers with `"data": null` (or a `404`) when it is not set.
+    ///
+    /// - Parameter buildID: The build id.
+    /// - Returns: The beta detail, or `nil` when the build has none.
+    public func buildBetaDetailIfPresent(buildID: String) async throws -> ASCBuildBetaDetail? {
+        try await optionalResource("/v1/builds/\(buildID)/buildBetaDetail")
     }
 
     /// Lists a build's "What to Test" notes, one resource per locale.
@@ -188,8 +203,33 @@ extension AppStoreConnectClient {
     // MARK: - Signing assets
 
     /// Lists the team's signing certificates, soonest expiry first.
+    ///
+    /// `GET /v1/certificates` cannot sort by expiry: its documented `sort` values are
+    /// `displayName`, `certificateType`, `serialNumber` and `id`, and Apple answers
+    /// `sort=expirationDate` with a `400`. The certificates fetched are ordered here
+    /// instead, with any that carry no expiration date last. When the team has more
+    /// than `limit` certificates, only the ones fetched are ordered.
+    ///
+    /// - Parameter limit: Maximum certificates to return across all pages.
     public func certificates(limit: Int = 200) async throws -> ASCListResponse<ASCCertificate> {
-        try await getAll("/v1/certificates", query: ["sort": "expirationDate"], limit: limit)
+        let response: ASCListResponse<ASCCertificate> = try await getAll("/v1/certificates", limit: limit)
+        let keyed = response.data.enumerated().map { offset, certificate in
+            (offset: offset, expiry: CIDate.parse(certificate.attributes?.expirationDate), certificate: certificate)
+        }
+        let ordered = keyed.sorted { lhs, rhs in
+            switch (lhs.expiry, rhs.expiry) {
+            case (let lhsDate?, let rhsDate?) where lhsDate != rhsDate:
+                return lhsDate < rhsDate
+            case (.some, nil):
+                return true
+            case (nil, .some):
+                return false
+            default:
+                // Equal or both missing: keep Apple's order, so the result is stable.
+                return lhs.offset < rhs.offset
+            }
+        }
+        return ASCListResponse(data: ordered.map(\.certificate), links: response.links)
     }
 
     /// Lists the team's provisioning profiles.
@@ -255,13 +295,15 @@ extension AppStoreConnectClient {
         )
     }
 
-    /// Reads a to-one relationship that App Store Connect answers with a 404 when it
-    /// is not set — "no phased release configured", "no review detail filled in" — which
-    /// is an answer rather than a failure.
-    private func optionalResource<T: Codable & Sendable>(_ path: String) async throws -> T? {
+    /// Reads a to-one relationship that may not be set — "no phased release
+    /// configured", "no review detail filled in" — which is an answer rather than a
+    /// failure.
+    ///
+    /// App Store Connect says "not set" with `200` and `{"data": null}`; some
+    /// relationships answer `404` instead. Both read as `nil`.
+    func optionalResource<T: Codable & Sendable>(_ path: String) async throws -> T? {
         do {
-            let response: ASCResponse<T> = try await get(path)
-            return response.data
+            return try await getToOne(path)
         } catch let error as ASCError {
             if case .apiError(let statusCode, _) = error, statusCode == 404 { return nil }
             throw error

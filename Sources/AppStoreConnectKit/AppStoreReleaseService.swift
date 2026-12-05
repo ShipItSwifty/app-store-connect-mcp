@@ -62,16 +62,22 @@ public struct AppStoreReleaseService: Sendable {
     ) async throws -> MetadataSyncResult {
         let app = try await client.app(bundleID: bundleID)
         let appStoreVersion = try await resolveLatestAppStoreVersion(appID: app.id)
+        let appInfoID = try await resolveAppInfoID(appID: app.id)
 
-        let infoLocalizations: ASCListResponse<AppInfoLocalizationResource> = try await client.get(
-            "/v1/apps/\(app.id)/appInfoLocalizations"
+        // App info localizations hang off an app info, not the app: Apple documents no
+        // `GET /v1/apps/{id}/appInfoLocalizations`.
+        let infoLocalizations: ASCListResponse<AppInfoLocalizationResource> = try await client.getAll(
+            "/v1/appInfos/\(appInfoID)/appInfoLocalizations",
+            limit: AppStoreConnectClient.maxPageSize
         )
 
         let versionLocalizations: [AppStoreVersionLocalizationResource]
         if let appStoreVersion {
-            let response: ASCListResponse<AppStoreVersionLocalizationResource> = try await client.get(
-                "/v1/appStoreVersionLocalizations",
-                query: ["filter[appStoreVersion]": appStoreVersion.id]
+            // `/v1/appStoreVersionLocalizations` has no documented GET; the collection
+            // is read through the version.
+            let response: ASCListResponse<AppStoreVersionLocalizationResource> = try await client.getAll(
+                "/v1/appStoreVersions/\(appStoreVersion.id)/appStoreVersionLocalizations",
+                limit: AppStoreConnectClient.maxPageSize
             )
             versionLocalizations = response.data
         } else {
@@ -155,7 +161,7 @@ public struct AppStoreReleaseService: Sendable {
                 promotionalText: try? readTrimmedText(at: "\(localeDir)/promotional_text.txt")
             )
 
-            try await upsertAppInfoLocalization(appID: app.id, appInfoID: appInfoID, metadata: metadata)
+            try await upsertAppInfoLocalization(appInfoID: appInfoID, metadata: metadata)
             try await upsertAppStoreVersionLocalization(appStoreVersionID: appStoreVersion.id, metadata: metadata)
             localeCount += 1
         }
@@ -325,7 +331,6 @@ public struct AppStoreReleaseService: Sendable {
         let app = try await client.app(bundleID: bundleID)
         let appInfoID = try await resolveAppInfoID(appID: app.id)
         try await upsertAppInfoLocalization(
-            appID: app.id,
             appInfoID: appInfoID,
             metadata: LocalizedMetadata(
                 locale: locale,
@@ -384,11 +389,11 @@ public struct AppStoreReleaseService: Sendable {
         return created.data
     }
 
-    private func upsertAppInfoLocalization(appID: String, appInfoID: String, metadata: LocalizedMetadata) async throws {
+    private func upsertAppInfoLocalization(appInfoID: String, metadata: LocalizedMetadata) async throws {
         guard metadata.name != nil || metadata.subtitle != nil else { return }
 
         let existing: ASCListResponse<AppInfoLocalizationResource> = try await client.get(
-            "/v1/apps/\(appID)/appInfoLocalizations",
+            "/v1/appInfos/\(appInfoID)/appInfoLocalizations",
             query: ["filter[locale]": metadata.locale]
         )
 
@@ -430,11 +435,8 @@ public struct AppStoreReleaseService: Sendable {
         else { return }
 
         let existing: ASCListResponse<AppStoreVersionLocalizationResource> = try await client.get(
-            "/v1/appStoreVersionLocalizations",
-            query: [
-                "filter[appStoreVersion]": appStoreVersionID,
-                "filter[locale]": metadata.locale,
-            ]
+            "/v1/appStoreVersions/\(appStoreVersionID)/appStoreVersionLocalizations",
+            query: ["filter[locale]": metadata.locale]
         )
 
         if let localization = existing.data.first {

@@ -20,14 +20,19 @@ enum ServerInstructions {
         Do not walk products -> workflows -> runs -> actions by hand unless these miss.
         - "Why is my version stuck/rejected?": asc_submission_status.
         - "Why can't testers see the build?": asc_testflight_build_status.
-        - "What is crashing or hanging?": asc_list_beta_feedback (kind crash) for TestFlight \
-        crash logs; asc_list_diagnostic_signatures then asc_get_diagnostic_logs for hangs, \
-        slow launches, and disk writes.
+        - "What is crashing or hanging?": asc_list_beta_feedback (kind crash), then \
+        asc_get_beta_crash_log with an item's id, for TestFlight crash logs; \
+        asc_list_diagnostic_signatures then asc_get_diagnostic_logs for hangs, slow \
+        launches, and disk writes. {"available": false} from either is an answer (no log, \
+        no diagnostics for that build), not a failure.
         - "Which in-app purchases or subscriptions need attention?": asc_list_in_app_purchases \
         and asc_list_subscriptions, filtered by state.
         - Revenue: asc_sales_report (units, daily) or asc_finance_report (proceeds, per \
-        fiscal month); both need the vendor number.
-        - Anything without a typed tool: asc_api_get with a /v1/ path.
+        fiscal month); both need the vendor number. Reports need key roles other tools do \
+        not: analytics needs Admin, Finance, or Sales and Reports; sales needs Finance or \
+        Sales and Reports; finance needs Finance. A 403 there names the role.
+        - Anything without a typed tool: asc_api_get with a /v1/ path; query parameters go \
+        inline or in its query argument as a JSON object.
 
         Budget: Apple enforces an hourly request limit per key, and the aggregating tools \
         make several requests each. A warning block is appended when usage nears the throttle; \
@@ -159,19 +164,26 @@ enum ServerPrompts {
             description: "Explain TestFlight crashes and the hang, launch, and disk-write signatures real devices reported.",
             arguments: [
                 .init(name: "bundle_id", description: "Bundle identifier of the app.", required: true),
-                .init(name: "build_id", description: "Build to inspect. Defaults to the app's newest build."),
+                .init(
+                    name: "build_id",
+                    description: "Build to inspect. Defaults to the build live on the App Store, else the newest tested one."
+                ),
             ]
         ) { args in
             let target = args["build_id"].map { "build_id \"\($0)\"" } ?? "bundle_id \(quoted(args, "bundle_id"))"
             return """
                 Investigate crashes and hangs of \(quoted(args, "bundle_id")).
 
-                1. Crashes: call asc_list_beta_feedback with kind crash, then asc_get_beta_crash_log for the \
-                most recent or most repeated submissions. Crash logs from App Store users are not in the API \
+                1. Crashes: call asc_list_beta_feedback with kind crash, then asc_get_beta_crash_log with the id \
+                of the most recent or most repeated submissions. A submission without a log answers \
+                {"available": false}; move on to the next one. Crash logs from App Store users are not in the API \
                 (Xcode Organizer only); say so if the user needs them.
                 2. Hangs, slow launches, excessive disk writes: call asc_list_diagnostic_signatures with \(target). \
-                For the two or three heaviest signatures (by weight, or flagged by a regression insight), call \
-                asc_get_diagnostic_logs and read the blamed frames; symbolicated app frames with file:line are the lead.
+                Its 'build' says which build was read and why. {"available": false} means Apple holds no \
+                diagnostics for that build; report the build it names and, if the user wants another, pass a \
+                build_id from asc_list_builds. For the two or three heaviest signatures (by weight, or flagged by \
+                a regression insight), call asc_get_diagnostic_logs and read the blamed frames; symbolicated app \
+                frames with file:line are the lead.
                 3. Optionally call asc_perf_power_metrics for launch/hang/memory regressions around the same release.
 
                 Answer with a ranked list: problem, how often it occurs, the app frame to look at, and a likely cause. \
@@ -193,7 +205,7 @@ enum ServerPrompts {
             Call, in this order, and stop drilling into any area that is healthy:
             1. asc_list_app_store_versions (limit 3) — the version in flight and the one on sale.
             2. asc_submission_status — only if the newest version is not READY_FOR_DISTRIBUTION.
-            3. asc_phased_release_status — rollout day and share of users, if a phased release is configured.
+            3. asc_phased_release_status — rollout day and share of users; {"configured": false} means none.
             4. asc_list_builds (limit 5) — processing failures or missing export-compliance answers.
             5. asc_signing_assets — anything expired or expiring within 30 days.
             6. asc_list_customer_reviews (limit 20) — recurring complaints in recent reviews, especially low ratings.
