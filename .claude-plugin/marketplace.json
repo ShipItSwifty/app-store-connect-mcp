@@ -7,9 +7,12 @@
   "description": "App Store Connect tools and release workflows for Claude Code.",
   "plugins": [
     {
-      "name": "app-store-connect",
+      "name": "shipitswifty-app-store-connect",
       "source": "./plugins/app-store-connect",
       "description": "Registers the app-store-connect-mcp server and adds skills for Xcode Cloud triage, review readiness, and release preparation."
     }
-  ]
+  ],
+  "renames": {
+    "app-store-connect": "shipitswifty-app-store-connect"
+  }
 }

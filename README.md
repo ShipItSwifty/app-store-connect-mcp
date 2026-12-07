@@ -149,8 +149,13 @@ skills for CI triage, review readiness, and release preparation. Install the ser
 
 ```text
 /plugin marketplace add ShipItSwifty/app-store-connect-mcp
-/plugin install app-store-connect@shipitswifty-app-store-connect
+/plugin install shipitswifty-app-store-connect@shipitswifty-app-store-connect
 ```
+
+To upgrade an install of `app-store-connect@shipitswifty-app-store-connect`, run
+`/plugin marketplace update shipitswifty-app-store-connect`; Claude Code moves the install and
+its settings to the new name. If the plugin then prompts for its configuration, enter the key
+details again.
 
 Enter your Team API key ID, issuer ID, and `.p8` file when prompted. Writes are disabled by
 default. The server supports stateless MCP `2026-07-28` requests and legacy initialization.
