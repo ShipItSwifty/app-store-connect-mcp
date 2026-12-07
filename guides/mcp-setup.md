@@ -20,9 +20,9 @@ Then ask your agent things like:
 
 | MCP feature | What this server provides |
 |---|---|
-| **Tools** | 35 read-only [`asc_*` tools](mcp-tools.md#tools), all advertised with `readOnlyHint: true`, plus 7 write tools only when writes are enabled. |
+| **Tools** | 38 read-only [`asc_*` tools](mcp-tools.md#tools), all advertised with `readOnlyHint: true`, plus 10 write tools only when writes are enabled. |
 | **Prompts** | Five [investigation playbooks](mcp-tools.md#prompts) — in Claude Code they appear as `/mcp__app-store-connect__<name>`. |
-| **Resources** | The template `asc://apps/{bundle_id}/latest-failure`, which reads the latest failed Xcode Cloud report for an app as `application/json`. |
+| **Resources** | `asc://apps`, `asc://signing-assets`, and `asc://rate-limit`, plus the templates `asc://apps/{app_id}/ci/latest-failure`, `asc://apps/{app_id}/versions`, `asc://apps/{app_id}/builds`, `asc://bundles/{bundle_id}/submission-status`, `asc://bundles/{bundle_id}/testflight`, and `asc://ci/build-runs/{build_run_id}/failure-report`. Each reads through a read-only tool and returns that tool's JSON as `application/json`. |
 | **Instructions** | A short guide sent in the `initialize` result: where to start, which tool collapses a multi-call walk into one, and the rate-limit budget. Hosts that support it put this in the model's context before the first call. |
 
 Tool results are compact JSON (sorted keys, no indentation) and JSON responses also carry

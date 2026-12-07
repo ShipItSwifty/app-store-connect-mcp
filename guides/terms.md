@@ -11,7 +11,8 @@ Claude Code, published by ShipItSwifty and owned by Arjang Consulting LLC.
    role, the key file, and every action taken with them, including actions an AI agent takes on
    your behalf. Use the least access you need and keep write tools off unless you need them.
 3. **Changes to your account.** Write tools can start builds, change release metadata, submit a
-   version for review, and request analytics reports on your real apps. Review what an agent
+   version for review, request analytics reports, reply publicly to customer reviews, add builds
+   to TestFlight groups, and invite TestFlight testers on your real apps. Review what an agent
    proposes before approving it.
 4. **Apple's terms.** You must comply with the Apple Developer Program License Agreement, the
    App Store Connect API terms, and Apple's other applicable policies. Use of the API is subject

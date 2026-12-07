@@ -1,7 +1,7 @@
 {
   "name": "app-store-connect",
   "displayName": "App Store Connect by ShipItSwifty",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Investigate Xcode Cloud failures, check App Store review readiness, and prepare releases using your App Store Connect API key.",
   "author": {
     "name": "ShipItSwifty",
@@ -14,6 +14,7 @@
   "supportUrl": "https://github.com/ShipItSwifty/app-store-connect-mcp/issues",
   "privacyPolicyUrl": "https://github.com/ShipItSwifty/app-store-connect-mcp/blob/main/guides/privacy.md",
   "termsOfServiceUrl": "https://github.com/ShipItSwifty/app-store-connect-mcp/blob/main/guides/terms.md",
+  "icon": "./.claude-plugin/icon.png",
   "keywords": ["app-store-connect", "xcode-cloud", "testflight", "mcp"],
   "userConfig": {
     "key_id": {
@@ -45,7 +46,7 @@
     "enable_writes": {
       "type": "boolean",
       "title": "Enable write tools",
-      "description": "Allow tools for starting builds, changing release metadata, submitting for review, and requesting analytics reports. These actions change real App Store Connect state.",
+      "description": "Allow tools for starting builds, changing release metadata, submitting for review, requesting analytics reports, replying publicly to customer reviews, adding builds to TestFlight groups, and inviting TestFlight testers by email address. These actions change real App Store Connect state.",
       "default": false
     }
   }

@@ -23,7 +23,7 @@ Three products:
 **Requires Swift 6.3+** (macOS 15+ / Linux).
 
 ```swift
-.package(url: "https://github.com/ShipItSwifty/app-store-connect-mcp.git", from: "0.1.0"),
+.package(url: "https://github.com/ShipItSwifty/app-store-connect-mcp.git", from: "0.4.0"),
 ```
 
 ```swift
@@ -137,7 +137,7 @@ Then ask your agent things like:
 
 | MCP feature | What this server provides |
 |---|---|
-| **Tools** | 35 read-only `asc_*` tools (below), all advertised with `readOnlyHint: true`, plus 5 write tools only when writes are enabled. |
+| **Tools** | 38 read-only `asc_*` tools (below), all advertised with `readOnlyHint: true`, plus 10 write tools only when writes are enabled. |
 | **Prompts** | Five investigation playbooks (below) — in Claude Code they appear as `/mcp__app-store-connect__<name>`. |
 | **Instructions** | A short guide sent by `server/discover` (MCP 2) or `initialize` (legacy): where to start, which tool collapses a multi-call walk into one, and the rate-limit budget. |
 
