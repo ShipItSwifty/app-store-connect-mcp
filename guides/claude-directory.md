@@ -73,15 +73,18 @@ for the scope of the SDK changes.
 
 1. Set `version` in `plugins/app-store-connect/.claude-plugin/plugin.json` to the release tag
    before tagging; the release workflow fails if they differ, because the field pins installed
-   plugins. Push to the branch or tag the directory should follow.
+   plugins. The directory submission tracks the last release tag, not `main`, so a plugin
+   change reaches the directory only through a new tag.
 2. Run `claude plugin validate ./plugins/app-store-connect --strict` and exercise all the skills
    with a test App Store Connect account, using the Homebrew-installed binary. Local validation
    checks schema, not directory policy or successful authentication.
 3. Open [the developer portal](https://claude.ai/directory/manage) from a paid Claude account with
    a connected GitHub account.
 4. Select **Plugin bundle**; enter `ShipItSwifty/app-store-connect-mcp`, path
-   `plugins/app-store-connect`, and the branch or tag. Run **Validate** and resolve blocking
-   findings.
+   `plugins/app-store-connect`, and the release tag. Run **Validate** and resolve blocking
+   findings. At each later release, after the tag is published, set **Tracked branch or tag**
+   on the plugin's **Settings** tab to the new tag, save, and let validation run again on it
+   before publishing the update.
 5. Disclose that the launcher executes a separately installed native binary from `PATH`, that the
    plugin targets Claude Code, that the key file is read locally and used only to sign tokens
    for Apple's API, and that writes are off by default. External executable resolution can

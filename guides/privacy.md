@@ -22,11 +22,13 @@ testers, or reports.
   called the tool. Depending on the tool, this can include app, build, and Xcode Cloud run
   details; build logs and test results; TestFlight testers and feedback (which can include
   names, email addresses, and comments); crash and performance diagnostics; customer reviews;
-  and sales and analytics reports.
+  in-app purchases and subscriptions; and sales, finance, and analytics reports.
 - **Artifact downloads.** Some tools fetch signed download URLs that Apple returns, such as
   Xcode Cloud logs, to analyze their text. Those URLs are not included in summaries.
 - **Writes.** Write tools are off unless you enable them. When enabled, they can start builds,
-  change release metadata, submit a version for review, and request analytics reports.
+  change release metadata, submit a version for review, request analytics reports, reply
+  publicly to customer reviews, add builds to TestFlight groups, and invite TestFlight testers
+  by email address.
 - **Storage.** The server creates no database and does not persist App Store Connect data or
   credentials. Standard error may contain operational logs, such as resource identifiers and
   rate-limit status; they do not include credentials or report contents.

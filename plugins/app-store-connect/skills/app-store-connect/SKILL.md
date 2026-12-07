@@ -12,9 +12,12 @@ every call spends the key's hourly rate limit.
 
 ## Before you start
 
-- If no `asc_*` tools are available in a plugin session, check `/mcp` and the plugin's executable/key settings first. For a manual installation, point the user at
-  `scripts/install-mcp.sh` or the README's "Register with a client" section; don't
-  improvise API calls with curl.
+- If no `asc_*` tools are available in a plugin session, check `/mcp` first. The plugin
+  runs the `app-store-connect-mcp` executable from `PATH` and needs its **App Store
+  Connect key ID**, **App Store Connect issuer ID**, and **Private key file** options
+  set. For a hand-configured server, point the user at the
+  [server setup guide](https://github.com/ShipItSwifty/app-store-connect-mcp/blob/main/guides/mcp-setup.md);
+  don't improvise API calls with curl.
 - A `403 FORBIDDEN` on `asc_ci_*` tools while app tools work means the key lacks an
   Xcode Cloud role — it needs a **Team key** with Developer, App Manager, or Admin.
 - The report tools need roles of their own, and a key that reads apps, builds,
@@ -162,9 +165,10 @@ narrow your plan: prefer the aggregating tools, stop broad scans, and tell the u
 
 Write tools (`asc_ci_start_build`, `asc_ci_rerun_build`, `asc_update_whats_new`,
 `asc_update_version_localization`, `asc_update_app_info_localization`,
-`asc_submit_for_review`, `asc_create_analytics_report_request`) exist only when the
-server runs with `ASC_ENABLE_WRITES=1`. If a user asks for one and it's disabled, tell
-them how to enable it — don't route around it with other tools. Always confirm with the
+`asc_submit_for_review`, `asc_create_analytics_report_request`) exist only when writes
+are enabled: in the plugin, with its **Enable write tools** option; a hand-configured
+server uses `ASC_ENABLE_WRITES=1`. If a user asks for one and it's disabled, tell them
+to turn that option on — don't route around it with other tools. Always confirm with the
 user before calling `asc_submit_for_review` (public and irreversible) or starting a
 build (spends compute minutes).
 

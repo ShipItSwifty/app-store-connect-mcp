@@ -21,7 +21,8 @@ diagnostic you'd recognise.
 - **No `CHANGELOG.md`.** Release notes are generated per tag by `release.yml`.
 - Releases are tag-driven: pushing a `N.N.N` tag builds the macOS universal + Linux
   binaries, stamps the version into `Entry.swift`, and publishes a GitHub Release.
-  `ASCMCPVersion.current` in the source is a placeholder that the workflow rewrites.
+  `ASCMCPVersion.current` in the source must equal `plugin.json`'s `version` before
+  tagging (`scripts/check-plugin.py` fails otherwise); the workflow then rewrites it from the tag.
 
 ## Checks before pushing
 

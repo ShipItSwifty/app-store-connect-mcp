@@ -42,7 +42,7 @@ key and select its `AuthKey_XXXX.p8` file. The Xcode Cloud (`ci*`) tools need De
 App Manager, or Admin access; finance-only keys get 403 on them. The report tools need other
 roles: analytics needs Admin, Finance, or Sales and Reports; sales reports need Finance or Sales
 and Reports; finance reports need Finance. A sales-report vendor number is
-optional. Write tools are off by default; enable them explicitly when you need them.
+optional. Write tools are off by default; turn on **Enable write tools** when you need them.
 The plugin supplies its configured credentials and write setting to the server rather than
 using credentials inherited from your shell.
 
@@ -60,14 +60,17 @@ for access in chat.
 
 The server reads the selected key file locally, signs a short-lived JWT, and sends authenticated
 requests to `https://api.appstoreconnect.apple.com` and returns results to your Claude session.
-It keeps the authenticated client and token in process memory and does not persist data.
+It also downloads Xcode Cloud artifacts and logs and analytics report segments from the signed
+download URLs App Store Connect returns for them, without sending the API credential. It keeps
+the authenticated client and token in process memory and does not persist data.
 Claude's handling of conversation content follows your Claude account's settings and policies.
 
 Results can include app, build, tester, review, and sales data for the account the key can see.
 By default every tool is read-only. Enabled write tools can start builds, change release
-metadata, submit a version for review, and request analytics reports; the release skill asks
-for confirmation before changing App Store Connect state. Apple limits each key to an hourly
-request budget; the server reports usage as it nears the limit.
+metadata, submit a version for review, request analytics reports, reply publicly to customer
+reviews, add builds to TestFlight groups, and invite TestFlight testers by email address; the
+release skill asks for confirmation before changing App Store Connect state. Apple limits each
+key to an hourly request budget; the server reports usage as it nears the limit.
 
 ## License and support
 

@@ -125,7 +125,7 @@ struct AppStoreConnectMCP {
 }
 
 enum ASCMCPVersion {
-    static let current = "0.3.0"
+    static let current = "0.4.0"
 }
 
 /// How the process was invoked: serve the MCP server (default) or print info and exit.
