@@ -84,7 +84,7 @@ extension AppStoreConnectClient {
     /// client keeps the most recent 1,000 such URLs. The URL must also use `https` and carry
     /// no user name or password. Any other URL is refused before a request is sent. The
     /// request never carries the API credential, and a redirect is followed only to another
-    /// `https` host name, never to an IP address literal or `localhost`.
+    /// `https` host name, never to an IP address literal or a local name such as `localhost`.
     ///
     /// URLs are recorded only from the typed responses above. A URL read from
     /// ``getRaw(_:query:)`` or decoded into your own model types is not recorded, so it
@@ -102,13 +102,29 @@ extension AppStoreConnectClient {
         try await download(from: urlString, maxBytes: nil)
     }
 
+    /// Where a download URL came from, which decides whether it must still be among
+    /// ``returnedDownloadURLs``.
+    enum DownloadURLSourcing: Sendable {
+        /// A caller passed it in: it must be among ``returnedDownloadURLs``.
+        case caller
+        /// The same call read it from a response it had just decoded, as
+        /// ``ciFailureReportWithLogs(buildRunID:workflowName:parser:)`` does. Such a URL was
+        /// returned by App Store Connect whether or not that same report's other URLs have
+        /// since evicted it from the bounded set.
+        case responseInHand
+    }
+
     /// Downloads from a URL a response returned, refusing a body over `maxBytes`.
     ///
     /// Every download this client makes goes through here, so this is where the download
     /// rules are enforced: `https` only, no credentials, a URL a response returned, and a
     /// redirect only to an `https` host name.
-    func download(from urlString: String, maxBytes: Int?) async throws -> Data {
-        let url = try returnedDownloadURL(urlString)
+    func download(
+        from urlString: String,
+        maxBytes: Int?,
+        sourcing: DownloadURLSourcing = .caller
+    ) async throws -> Data {
+        let url = try returnedDownloadURL(urlString, sourcing: sourcing)
 
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
@@ -143,7 +159,7 @@ extension AppStoreConnectClient {
 
     /// Parses `urlString` and checks it against the download rules, throwing the reason a
     /// URL is refused.
-    private func returnedDownloadURL(_ urlString: String) throws -> URL {
+    private func returnedDownloadURL(_ urlString: String, sourcing: DownloadURLSourcing) throws -> URL {
         let candidate = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: candidate), let origin = URLOrigin(url) else {
             throw ASCError.invalidConfiguration(reason: "Invalid artifact download URL: \(urlString)")
@@ -158,7 +174,7 @@ extension AppStoreConnectClient {
                 reason: "Refused to download from \(origin): a download URL may not carry a user name or password."
             )
         }
-        guard returnedDownloadURLs.contains(candidate) else {
+        guard sourcing == .responseInHand || returnedDownloadURLs.contains(candidate) else {
             Self.logAnalyzerLogger.error("Refused a download from \(origin.host): no response returned that URL")
             throw ASCError.invalidConfiguration(
                 reason: "Refused to download from \(origin)\(url.path): no App Store Connect response that this "
@@ -188,7 +204,16 @@ extension AppStoreConnectClient {
         from urlString: String,
         parser: CILogParser = CILogParser()
     ) async throws -> CILogAnalysis {
-        let data = try await download(from: urlString, maxBytes: parsedDownloadLimit)
+        try await analyzeLog(from: urlString, parser: parser, sourcing: .caller)
+    }
+
+    /// Downloads and parses a text log or log bundle; see ``analyzeArtifactLog(from:parser:)``.
+    func analyzeLog(
+        from urlString: String,
+        parser: CILogParser,
+        sourcing: DownloadURLSourcing
+    ) async throws -> CILogAnalysis {
+        let data = try await download(from: urlString, maxBytes: parsedDownloadLimit, sourcing: sourcing)
         let name = URL(string: urlString)?.lastPathComponent ?? "artifact"
 
         if ZipArchive.looksLikeZip(data) {
@@ -292,6 +317,10 @@ extension AppStoreConnectClient {
     /// Artifacts that are not UTF-8 text, or whose signed URL has expired, are skipped
     /// and noted in ``CIFailureReportWithLogs/skippedArtifacts`` rather than failing the call.
     ///
+    /// The logs are downloaded from the URLs of the report this call just built, so a report
+    /// with more artifacts than the client keeps returned URLs for still downloads every one
+    /// of its own logs.
+    ///
     /// - Parameters:
     ///   - buildRunID: The build run id.
     ///   - workflowName: Optional workflow name embedded in the report for context.
@@ -366,14 +395,16 @@ extension AppStoreConnectClient {
         let artifactName = job.artifact.fileName ?? "artifact"
         if Self.looksLikeTextLog(job.artifact) {
             do {
-                return ArtifactOutcome(analysis: try await analyzeArtifactLog(from: job.url, parser: parser))
+                return ArtifactOutcome(
+                    analysis: try await analyzeLog(from: job.url, parser: parser, sourcing: .responseInHand)
+                )
             } catch {
                 return ArtifactOutcome(skipped: ["\(job.label): \(artifactName) — \(error.localizedDescription)"])
             }
         }
         if Self.looksLikeLogBundle(job.artifact) {
             do {
-                let data = try await download(from: job.url, maxBytes: parsedDownloadLimit)
+                let data = try await download(from: job.url, maxBytes: parsedDownloadLimit, sourcing: .responseInHand)
                 let bundle = Self.analyzeLogBundle(data, parser: parser)
                 return ArtifactOutcome(
                     analysis: bundle.analysis,

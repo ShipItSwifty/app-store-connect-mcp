@@ -181,19 +181,24 @@ struct RequestHostTests {
     @Test(
         "A download URL that differs from the returned one in any part is refused without a request",
         arguments: [
-            "https://downloads.example.test/logs/other.log?sig=abc",
-            "https://downloads.example.test/logs/xcodebuild.log",
-            "https://downloads.example.test/logs/xcodebuild.log?sig=abc&extra=1",
-            "https://downloads.example.test/logs/xcodebuild.log?sig=abc#part",
-            "https://downloads.example.test:8443/logs/xcodebuild.log?sig=abc",
-            "https://DOWNLOADS.example.test/logs/xcodebuild.log?sig=abc",
+            "https://downloads.example.test/logs/K/other.log?sig=abc;v=`1",
+            "https://downloads.example.test/logs/K/xcodebuild.log",
+            "https://downloads.example.test/logs/K/xcodebuild.log?sig=abc;v=`1&extra=1",
+            "https://downloads.example.test/logs/K/xcodebuild.log?sig=abc;v=`1#part",
+            "https://downloads.example.test:8443/logs/K/xcodebuild.log?sig=abc;v=`1",
+            "https://DOWNLOADS.example.test/logs/K/xcodebuild.log?sig=abc;v=`1",
+            // Canonically equivalent to the returned URL, so equal as Swift strings, but
+            // different bytes: KELVIN SIGN, GREEK QUESTION MARK, GREEK VARIA.
+            "https://downloads.example.test/logs/\u{212A}/xcodebuild.log?sig=abc;v=`1",
+            "https://downloads.example.test/logs/K/xcodebuild.log?sig=abc\u{037E}v=`1",
+            "https://downloads.example.test/logs/K/xcodebuild.log?sig=abc;v=\u{1FEF}1",
         ]
     )
     func differentURLOnReturnedHostIsRefused(url: String) async throws {
         let seen = LockedBox<[SeenRequest]>([])
         let client = client(seen: seen) { request in
             request.url?.host == "api.example.test"
-                ? artifactsNaming("https://downloads.example.test/logs/xcodebuild.log?sig=abc")
+                ? artifactsNaming("https://downloads.example.test/logs/K/xcodebuild.log?sig=abc;v=`1")
                 : .response(statusCode: 200, headers: [:], body: Data("log".utf8))
         }
 
@@ -246,6 +251,12 @@ struct RequestHostTests {
         #expect(set.contains("c"))
         #expect(!set.contains("b"))
         #expect(set.count == 2)
+
+        set.insert("K;`")
+        #expect(set.contains("K;`"))
+        #expect(!set.contains("\u{212A};`"))
+        #expect(!set.contains("K\u{037E}`"))
+        #expect(!set.contains("K;\u{1FEF}"))
     }
 
     @Test("A download from a URL an artifact list returned is fetched without an Authorization header")
@@ -337,7 +348,7 @@ struct RequestHostTests {
     }
 
     @Test(
-        "A download redirected to an IP address literal or localhost is not followed",
+        "A download redirected to an IP address literal or a local name is not followed",
         arguments: [
             "https://127.0.0.1/signed/xcodebuild.log",
             "https://10.0.0.1:8443/signed/xcodebuild.log",
@@ -347,6 +358,11 @@ struct RequestHostTests {
             "https://localhost/signed/xcodebuild.log",
             "https://localhost./signed/xcodebuild.log",
             "https://cdn.localhost/signed/xcodebuild.log",
+            "https://ip6-localhost/signed/xcodebuild.log",
+            "https://ip6-loopback/signed/xcodebuild.log",
+            "https://localhost.localdomain/signed/xcodebuild.log",
+            "https://intranet/signed/xcodebuild.log",
+            "https://intranet./signed/xcodebuild.log",
         ]
     )
     func downloadRedirectToAddressIsRefused(location: String) async throws {
@@ -377,7 +393,11 @@ struct RequestHostTests {
             let parsed = try #require(URL(string: url))
             return try #require(URLOrigin(parsed)).hostIsAddressOrLocal
         }
-        for url in ["https://127.0.0.1", "https://[::1]", "https://[fe80::1]", "https://127.1", "https://0x7f000001", "https://localhost"] {
+        for url in [
+            "https://127.0.0.1", "https://[::1]", "https://[fe80::1]", "https://127.1", "https://0x7f000001",
+            "https://localhost", "https://ip6-localhost", "https://ip6-loopback", "https://localhost.localdomain",
+            "https://intranet", "https://intranet.",
+        ] {
             #expect(try isAddressOrLocal(url), "\(url)")
         }
         for url in ["https://downloads.example.test", "https://cdn1.example.test", "https://1.example.test", "https://x0.example"] {

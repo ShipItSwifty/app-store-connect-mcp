@@ -147,6 +147,53 @@ struct CIArtifactDownloadTests {
         #expect(analysis.findings.contains { $0.message.contains("script phase failed") })
     }
 
+    @Test("A failure report with more artifacts than the URL set keeps still downloads its own logs")
+    func largeReportDownloadsItsOwnLogs() async throws {
+        // Six failed actions of 200 artifacts each record 1,200 URLs, so the 200 recorded
+        // first, one action's log among them, are evicted before any download starts.
+        let actions = (1...6).map { "act-\($0)" }
+        let client = makeClientAnswering { request in
+            let path = request.url?.path ?? ""
+            if request.url?.host == "downloads.example.test" {
+                return .response(statusCode: 200, headers: [:], body: Data("Sources/A.swift:1:1: error: boom\n".utf8))
+            }
+            if path.hasSuffix("/ciBuildRuns/run-1/actions") {
+                return .json([
+                    "data": actions.map { ["id": $0, "attributes": ["name": $0, "actionType": "BUILD", "completionStatus": "FAILED"]] }
+                ])
+            }
+            if path.hasSuffix("/ciBuildRuns/run-1") {
+                return .json(["data": ["id": "run-1", "attributes": ["number": 1, "completionStatus": "FAILED"]]])
+            }
+            if path.hasSuffix("/artifacts") {
+                let action = path.split(separator: "/").dropLast().last.map(String.init) ?? "unknown"
+                let log: [String: Any] = [
+                    "id": "\(action)-log",
+                    "attributes": [
+                        "fileType": "LOG", "fileName": "xcodebuild.log",
+                        "downloadUrl": "https://downloads.example.test/\(action)/xcodebuild.log",
+                    ],
+                ]
+                let results: [[String: Any]] = (1..<200).map { index in
+                    [
+                        "id": "\(action)-\(index)",
+                        "attributes": [
+                            "fileType": "XCRESULT", "fileName": "Test\(index).xcresult",
+                            "downloadUrl": "https://downloads.example.test/\(action)/\(index).xcresult",
+                        ],
+                    ]
+                }
+                return .json(["data": [log] + results])
+            }
+            return .json(["data": [String]()])
+        }
+
+        let result = try await client.ciFailureReportWithLogs(buildRunID: "run-1")
+        #expect(await client.returnedDownloadURLs.count == AppStoreConnectClient.returnedDownloadURLCapacity)
+        #expect(Set(result.logFindingsByAction.keys) == Set(actions))
+        #expect(!result.skippedArtifacts.contains { $0.contains("Refused") })
+    }
+
     @Test("ciFailureReportWithLogs attaches parsed findings and notes skipped binaries")
     func failureReportWithLogs() async throws {
         let client = makeClientRouting([

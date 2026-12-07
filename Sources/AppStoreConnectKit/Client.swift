@@ -201,6 +201,10 @@ public actor AppStoreConnectClient {
     /// body verbatim) keeps its path and query but moves onto `serverURL`, as `asc_api_get`
     /// does with a pasted link. Any other origin is returned unchanged, for
     /// ``buildRequest(url:method:body:)`` to refuse.
+    ///
+    /// The guarantee is the configured scheme, host and port. A proxy's path prefix is not
+    /// a boundary, since a link may resolve outside it, so a proxy should not share its
+    /// origin with anything untrusted.
     func nextPageURL(for link: String) -> URL? {
         guard let resolved = URL(string: link, relativeTo: serverURL ?? Self.baseURL)?.absoluteURL else {
             return nil

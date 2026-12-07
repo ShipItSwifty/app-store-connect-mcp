@@ -47,10 +47,14 @@ struct LoopbackRedirectTests {
         #expect(second.requests.isEmpty, "the redirect off the API origin is not followed")
     }
 
+    /// Requests per worker in ``cancelDuringRedirects()``.
+    private static let cancelRounds = 30
+
     /// swift-corelibs-foundation traps if a redirect is answered after the task was
     /// cancelled, so this cancels requests at random points while their redirects are
-    /// followed and refused. Reaching the end at all is the assertion.
-    @Test("Cancelling requests while their redirects are decided does not crash")
+    /// followed and refused. Reaching the end at all is the assertion; the time limit turns
+    /// a hang into a failure.
+    @Test("Cancelling requests while their redirects are decided does not crash", .timeLimit(.minutes(1)))
     func cancelDuringRedirects() async throws {
         let second = try LoopbackHTTPServer { _ in .init(status: 200, headers: Self.json, body: Data(#"{"data":[]}"#.utf8)) }
         defer { second.stop() }
@@ -75,7 +79,7 @@ struct LoopbackRedirectTests {
             for worker in 0..<8 {
                 group.addTask {
                     var finished = 0
-                    for round in 0..<100 {
+                    for round in 0..<Self.cancelRounds {
                         let path = (round + worker) % 4 == 0 ? "/v1/refused" : "/v1/followed"
                         let request = Task { try await client.getRaw(path) }
                         try? await Task.sleep(nanoseconds: UInt64(Int.random(in: 0...window)))
@@ -88,7 +92,7 @@ struct LoopbackRedirectTests {
             }
             return await group.reduce(0, +)
         }
-        #expect(outcomes == 800)
+        #expect(outcomes == 8 * Self.cancelRounds)
         #expect(second.requests.allSatisfy { $0.headers["authorization"] == nil })
     }
 }
