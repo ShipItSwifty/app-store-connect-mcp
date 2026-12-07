@@ -27,8 +27,9 @@ not download or install software or copy the key. Use `/mcp` to check the connec
 - “Is version 1.2 of my app ready for review?”
 - “Draft release notes from these changes.”
 
-The skills appear as `/app-store-connect:triage-ci-failure`,
-`/app-store-connect:review-readiness`, and `/app-store-connect:prepare-release`.
+The skills appear as `/shipitswifty-app-store-connect:triage-ci-failure`,
+`/shipitswifty-app-store-connect:review-readiness`, and
+`/shipitswifty-app-store-connect:prepare-release`.
 If you registered this server manually, disable that duplicate while trying the plugin. A plugin
 install does not update the separately installed binary: `brew upgrade` it to match.
 

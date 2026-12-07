@@ -34,8 +34,13 @@ Install the plugin from Claude Code:
 
 ```text
 /plugin marketplace add ShipItSwifty/app-store-connect-mcp
-/plugin install app-store-connect@shipitswifty-app-store-connect
+/plugin install shipitswifty-app-store-connect@shipitswifty-app-store-connect
 ```
+
+To upgrade an install of `app-store-connect@shipitswifty-app-store-connect`, run
+`/plugin marketplace update shipitswifty-app-store-connect`; Claude Code moves the install and
+its settings to the new name. If the plugin then prompts for its configuration, enter the key
+details again.
 
 When enabling the plugin, enter the key ID and issuer ID of an App Store Connect **Team** API
 key and select its `AuthKey_XXXX.p8` file. The Xcode Cloud (`ci*`) tools need Developer,
