@@ -43,6 +43,45 @@ extension ASCError: LocalizedError {
 }
 
 extension ASCError {
+    /// Returns this error with `hint` added to what a reader is told about it.
+    ///
+    /// Use it to say *why* App Store Connect refused a request when the answer is
+    /// known, for example which key role an endpoint needs after a `403`.
+    ///
+    /// For ``apiError(statusCode:body:)`` the hint is appended to the first entry's
+    /// `detail` when the body is a JSON:API error document, so the body stays one and
+    /// its `code` and `status` fields are untouched; any other body gets the hint
+    /// appended as text. The status code is kept. Every other case is returned
+    /// unchanged.
+    ///
+    /// - Parameter hint: One or more sentences to append.
+    /// - Returns: The error carrying the hint.
+    public func addingHint(_ hint: String) -> ASCError {
+        guard case .apiError(let statusCode, let body) = self else { return self }
+        if let data = body.data(using: .utf8),
+            var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            var errors = root["errors"] as? [[String: Any]],
+            var first = errors.first
+        {
+            let detail = ((first["detail"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            first["detail"] = Self.appending(hint, to: detail)
+            errors[0] = first
+            root["errors"] = errors
+            if let encoded = try? JSONSerialization.data(withJSONObject: root, options: [.sortedKeys]) {
+                return .apiError(statusCode: statusCode, body: String(decoding: encoded, as: UTF8.self))
+            }
+        }
+        let text = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        return .apiError(statusCode: statusCode, body: Self.appending(hint, to: text))
+    }
+
+    /// Joins two sentences, ending the first with a full stop when it has none.
+    private static func appending(_ hint: String, to text: String) -> String {
+        guard !text.isEmpty else { return hint }
+        let terminated = [".", "!", "?"].contains(where: text.hasSuffix) ? text : text + "."
+        return "\(terminated) \(hint)"
+    }
+
     /// Pulls the first entry's `detail` (and `title`, when it adds information) out of a
     /// JSON:API error body, so a thrown `apiError` names the actual failure — e.g.
     /// "The specified pre-release build could not be added." — instead of only a status

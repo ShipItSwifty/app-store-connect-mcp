@@ -23,29 +23,34 @@ struct AppStoreReleaseServiceTests {
         let dir = try tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let client = makeClient(responses: [
-            appResponse(),
-            // resolveLatestAppStoreVersion
-            .json(["data": [["id": "ver-1", "attributes": ["versionString": "1.0.0"]]]]),
-            // appInfoLocalizations
-            .json([
-                "data": [
-                    ["id": "ail-en", "attributes": ["locale": "en-US", "name": "Example", "subtitle": "Best app"]]
-                ]
-            ]),
-            // appStoreVersionLocalizations
-            .json([
-                "data": [
-                    [
-                        "id": "avl-en",
-                        "attributes": [
-                            "locale": "en-US", "description": "A description", "keywords": "a,b,c",
-                            "whatsNew": "Bug fixes", "promotionalText": "New features",
-                        ],
+        let observedPaths = LockedBox<[String]>([])
+        let client = makeClientRecording(
+            observedPaths: observedPaths,
+            responses: [
+                appResponse(),
+                // resolveLatestAppStoreVersion
+                .json(["data": [["id": "ver-1", "attributes": ["versionString": "1.0.0"]]]]),
+                // resolveAppInfoID
+                .json(["data": [["id": "info-1"]]]),
+                // appInfoLocalizations
+                .json([
+                    "data": [
+                        ["id": "ail-en", "attributes": ["locale": "en-US", "name": "Example", "subtitle": "Best app"]]
                     ]
-                ]
-            ]),
-        ])
+                ]),
+                // appStoreVersionLocalizations
+                .json([
+                    "data": [
+                        [
+                            "id": "avl-en",
+                            "attributes": [
+                                "locale": "en-US", "description": "A description", "keywords": "a,b,c",
+                                "whatsNew": "Bug fixes", "promotionalText": "New features",
+                            ],
+                        ]
+                    ]
+                ]),
+            ])
 
         let result = try await AppStoreReleaseService(client: client)
             .pullMetadata(bundleID: "com.example.app", directory: dir.path)
@@ -53,6 +58,12 @@ struct AppStoreReleaseServiceTests {
         #expect(result.localesProcessed == 1)
         #expect(result.appID == "app-1")
         #expect(result.appStoreVersionID == "ver-1")
+        // Both localization collections are read through their parent, the only GETs
+        // Apple documents for them.
+        #expect(observedPaths.value.contains("/v1/appInfos/info-1/appInfoLocalizations"))
+        #expect(observedPaths.value.contains("/v1/appStoreVersions/ver-1/appStoreVersionLocalizations"))
+        #expect(!observedPaths.value.contains("/v1/apps/app-1/appInfoLocalizations"))
+        #expect(!observedPaths.value.contains("/v1/appStoreVersionLocalizations"))
 
         let localeDir = dir.appendingPathComponent("en-US")
         #expect(try String(contentsOf: localeDir.appendingPathComponent("name.txt"), encoding: .utf8) == "Example")
@@ -74,6 +85,8 @@ struct AppStoreReleaseServiceTests {
         let client = makeClient(responses: [
             appResponse(),
             .json(["data": [String]()]),  // no versions
+            // resolveAppInfoID
+            .json(["data": [["id": "info-1"]]]),
             .json(["data": [["id": "ail-en", "attributes": ["locale": "en-US", "name": "Example"]]]]),
         ])
 
@@ -208,10 +221,12 @@ struct AppStoreReleaseServiceTests {
             resolveVersionString: { "1.0.0" }
         )
         #expect(result.localesProcessed == 1)
-        // GET (filter[locale]) lives at /v1/apps/{id}/appInfoLocalizations; the create POST is the bare path.
-        #expect(observedPaths.value.contains("/v1/appInfoLocalizations"))
-        // Version localization GET + POST share the same path, so it appears twice.
-        #expect(observedPaths.value.filter { $0 == "/v1/appStoreVersionLocalizations" }.count == 2)
+        // The lookups by locale go through the parent resource; the creates POST to the bare path.
+        #expect(observedPaths.value.contains("/v1/appInfos/info-1/appInfoLocalizations"))
+        #expect(observedPaths.value.contains("/v1/appStoreVersions/ver-1/appStoreVersionLocalizations"))
+        #expect(observedPaths.value.filter { $0 == "/v1/appInfoLocalizations" }.count == 1)
+        #expect(observedPaths.value.filter { $0 == "/v1/appStoreVersionLocalizations" }.count == 1)
+        #expect(!observedPaths.value.contains("/v1/apps/app-1/appInfoLocalizations"))
     }
 
     @Test("pushMetadata sends promotional_text as the App Store Connect promotionalText attribute")

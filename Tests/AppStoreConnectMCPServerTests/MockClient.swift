@@ -19,6 +19,9 @@ final class MCPMockURLProtocol: URLProtocol {
         var pathContains: String?
         /// Extra response headers merged on top of the default `Content-Type`.
         var headers: [String: String] = [:]
+        /// When set, a request whose `Accept` differs is answered the way App Store
+        /// Connect answers it: `406` with its "Accept header is not supported" error.
+        var requiredAccept: String?
     }
 
     private static let lock = NSLock()
@@ -29,6 +32,23 @@ final class MCPMockURLProtocol: URLProtocol {
         defer { lock.unlock() }
         queue = responses
         lastBody = nil
+        requests = []
+    }
+
+    nonisolated(unsafe) private static var requests: [(url: String, accept: String?)] = []
+
+    /// Every request served since the last `setResponses`, as its full URL and its
+    /// `Accept` header, in arrival order.
+    static func observedRequests() -> [(url: String, accept: String?)] {
+        lock.lock()
+        defer { lock.unlock() }
+        return requests
+    }
+
+    private static func record(url: String, accept: String?) {
+        lock.lock()
+        defer { lock.unlock() }
+        requests.append((url, accept))
     }
 
     private static func next(for url: URL?) -> Canned {
@@ -71,7 +91,12 @@ final class MCPMockURLProtocol: URLProtocol {
 
     override func startLoading() {
         Self.record(body: request.bodyData)
-        let canned = Self.next(for: request.url)
+        let accept = request.value(forHTTPHeaderField: "Accept")
+        Self.record(url: request.url?.absoluteString ?? "", accept: accept)
+        var canned = Self.next(for: request.url)
+        if let required = canned.requiredAccept, accept != required {
+            canned = MCPMockURLProtocol.Canned(statusCode: 406, body: Data(notAcceptableBody.utf8))
+        }
         let response = HTTPURLResponse(
             url: request.url!,
             statusCode: canned.statusCode,
@@ -83,6 +108,12 @@ final class MCPMockURLProtocol: URLProtocol {
         client?.urlProtocolDidFinishLoading(self)
     }
 }
+
+/// App Store Connect's answer to an `Accept` header an endpoint does not serve.
+let notAcceptableBody = """
+    {"errors":[{"status":"406","code":"NOT_ACCEPTABLE","title":"Not Acceptable",\
+    "detail":"The provided Accept header is not supported for this request"}]}
+    """
 
 func makeMockMCPClient(_ responses: [MCPMockURLProtocol.Canned]) -> AppStoreConnectClient {
     MCPMockURLProtocol.setResponses(responses)
@@ -104,13 +135,15 @@ func jsonCanned(
     _ object: Any,
     statusCode: Int = 200,
     pathContains: String? = nil,
-    headers: [String: String] = [:]
+    headers: [String: String] = [:],
+    requiredAccept: String? = nil
 ) -> MCPMockURLProtocol.Canned {
     .init(
         statusCode: statusCode,
         body: try! JSONSerialization.data(withJSONObject: object),
         pathContains: pathContains,
-        headers: headers
+        headers: headers,
+        requiredAccept: requiredAccept
     )
 }
 

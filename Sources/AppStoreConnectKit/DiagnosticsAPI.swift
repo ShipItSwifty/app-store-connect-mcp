@@ -8,13 +8,19 @@ import Foundation
 //
 // Two of these endpoints (`diagnosticSignatures/{id}/logs` and `perfPowerMetrics`)
 // answer with Apple's own envelope rather than the JSON:API `{"data": …}` one, so
-// they decode into their response type directly.
+// they decode into their response type directly. They also answer under their own
+// media types, and refuse a request whose `Accept` is plain `application/json` with
+// `406`; `AppStoreConnectClient.acceptedMediaType(forPath:)` sends the right one.
 
 extension AppStoreConnectClient {
     /// Lists the diagnostic signatures reported against a build.
     ///
     /// A signature is one *class* of problem — a hang at a particular stack, say —
     /// rolled up across every device that hit it, ranked by ``ASCDiagnosticSignature/Attributes/weight``.
+    ///
+    /// Apple answers `404` for a build it holds no diagnostics for: one never
+    /// distributed widely enough to collect any, or one whose data has aged out. That
+    /// error is thrown unchanged, since a mistyped build id answers the same way.
     ///
     /// - Parameters:
     ///   - buildID: The build id (from ``AppStoreConnectClient/builds(appID:version:preReleaseVersion:processingState:limit:)``).
@@ -34,6 +40,8 @@ extension AppStoreConnectClient {
     ///
     /// Prefer ``diagnosticLogSummary(signatureID:limit:maxFramesPerReport:)`` unless you
     /// need the whole call-stack tree: one signature's logs routinely run to megabytes.
+    /// The request is sent with `Accept: application/vnd.apple.diagnostic-logs+json`,
+    /// the only media type Apple serves this endpoint under.
     public func diagnosticLogs(signatureID: String, limit: Int = 10) async throws -> DiagnosticLogsResponse {
         try await get("/v1/diagnosticSignatures/\(signatureID)/logs", query: ["limit": String(limit)])
     }
@@ -59,13 +67,30 @@ extension AppStoreConnectClient {
     /// a tester crashed and on what device; this returns the symbolicated crash log
     /// itself, which is the part worth reading.
     ///
-    /// - Returns: The log text, or `nil` when Apple has no log for the submission yet
+    /// Reads `GET /v1/betaFeedbackCrashSubmissions/{id}/crashLog`, so `feedbackID` is the
+    /// `id` of a `betaFeedbackCrashSubmissions` resource as that list returns it.
+    /// Apple answers a submission without a log with `404` ("no resource of type
+    /// 'betaCrashLogs'"), `"data": null`, or an empty `logText`; all three read as `nil`.
+    ///
+    /// - Parameter feedbackID: The crash submission's id.
+    /// - Returns: The log text, or `nil` when Apple has no log for the submission
     ///   (crash logs are attached asynchronously and are not always available).
+    /// - Throws: ``ASCError/apiError(statusCode:body:)`` with status `404` when no crash
+    ///   submission with that id is visible to this key.
     public func betaCrashLog(feedbackID: String) async throws -> String? {
-        let response: ASCResponse<BetaCrashLogResource> = try await get(
-            "/v1/betaFeedbackCrashSubmissions/\(feedbackID)/crashLog"
-        )
-        let text = response.data.attributes?.logText
+        let resource: BetaCrashLogResource?
+        do {
+            resource = try await getToOne("/v1/betaFeedbackCrashSubmissions/\(feedbackID)/crashLog")
+        } catch let error as ASCError {
+            guard case .apiError(let statusCode, let body) = error, statusCode == 404 else { throw error }
+            // A 404 about the submission itself means the id is wrong; one about the log
+            // (`betaCrashLogs`) means the submission exists and has no log.
+            guard body.contains("betaFeedbackCrashSubmissions") else { return nil }
+            throw error.addingHint(
+                "Pass the id of a betaFeedbackCrashSubmissions resource, as listed for the app's TestFlight crash feedback."
+            )
+        }
+        let text = resource?.attributes?.logText
         return (text?.isEmpty ?? true) ? nil : text
     }
 
@@ -73,13 +98,15 @@ extension AppStoreConnectClient {
     ///
     /// Prefer ``perfPowerMetricsSummary(appID:platform:metricType:deviceType:)`` unless
     /// you need every percentile of every version: the raw payload runs to thousands of
-    /// data points.
+    /// data points. The request is sent with
+    /// `Accept: application/vnd.apple.xcode-metrics+json`; Apple answers plain
+    /// `application/json` with `406 Not Acceptable`.
     ///
     /// - Parameters:
     ///   - appID: App Store Connect app id.
-    ///   - platform: `filter[platform]` — `IOS`, `MAC_OS`, `TV_OS`, `WATCH_OS`.
+    ///   - platform: `filter[platform]`. Apple documents `IOS` as the only value.
     ///   - metricType: `filter[metricType]` — `DISK`, `HANG`, `BATTERY`, `LAUNCH`,
-    ///     `MEMORY`, `ANIMATION`, `TERMINATION`.
+    ///     `MEMORY`, `ANIMATION`, `TERMINATION`, `STORAGE`.
     ///   - deviceType: `filter[deviceType]` — e.g. `all_iPhones`.
     public func perfPowerMetrics(
         appID: String,

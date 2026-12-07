@@ -175,4 +175,76 @@ struct ReportingAPITests {
         let table = try #require(try await client.salesReport(vendorNumber: "1", reportDate: "2026-01-01"))
         #expect(table.rows == [["APPLE", "7"]])
     }
+
+    /// Apple's answer when a key's role does not cover an endpoint, as the live API sends it.
+    private let forbiddenBody =
+        #"{"errors":[{"status":"403","code":"FORBIDDEN_ERROR","title":"This request is forbidden for security reasons","#
+        + #""detail":"The API key in use does not allow this request"}]}"#
+
+    @Test("A 403 on analytics names the roles that can read it, and keeps Apple's error code")
+    func analyticsForbidden() async throws {
+        let client = makeClient(responses: [.error(statusCode: 403, body: forbiddenBody)])
+        do {
+            _ = try await client.analyticsReportRequests(appID: "1234567890")
+            Issue.record("expected the 403 to surface")
+        } catch let error as ASCError {
+            guard case .apiError(let statusCode, let body) = error else {
+                Issue.record("expected an API error")
+                return
+            }
+            #expect(statusCode == 403)
+            #expect(body.contains("FORBIDDEN_ERROR"))
+            #expect(error.localizedDescription.contains("Admin, Finance, or Sales and Reports"))
+        }
+    }
+
+    @Test("A 403 on each reporting endpoint names the role it needs")
+    func reportingForbiddenHints() async throws {
+        func message(_ operation: (AppStoreConnectClient) async throws -> Void) async -> String {
+            let client = makeClient(responses: [.error(statusCode: 403, body: forbiddenBody)])
+            do {
+                try await operation(client)
+                return ""
+            } catch {
+                return error.localizedDescription
+            }
+        }
+        #expect(await message { _ = try await $0.analyticsReports(requestID: "r1") }.contains("Sales and Reports"))
+        #expect(await message { _ = try await $0.analyticsReportInstances(reportID: "r1") }.contains("Sales and Reports"))
+        #expect(await message { _ = try await $0.analyticsReportSegments(instanceID: "i1") }.contains("Sales and Reports"))
+        #expect(await message { _ = try await $0.createAnalyticsReportRequest(appID: "1") }.contains("the Admin role"))
+        #expect(
+            await message { _ = try await $0.salesReport(vendorNumber: "1", reportDate: "2026-01-01") }
+                .contains("Finance or Sales and Reports"))
+        #expect(
+            await message { _ = try await $0.financeReport(vendorNumber: "1", reportDate: "2026-09") }
+                .contains("the Finance role"))
+    }
+
+    @Test("Errors other than 403 on reporting endpoints are left as Apple sent them")
+    func reportingOtherErrorsUntouched() async throws {
+        let client = makeClient(responses: [.error(statusCode: 400, body: "bad")])
+        do {
+            _ = try await client.analyticsReportRequests(appID: "1")
+            Issue.record("expected the 400 to surface")
+        } catch let error as ASCError {
+            guard case .apiError(400, let body) = error else {
+                Issue.record("expected the 400 unchanged")
+                return
+            }
+            #expect(body == "bad")
+        }
+    }
+
+    @Test("Sales and finance reports ask for gzip, and an empty body reads as no report")
+    func reportsAcceptGzipAndEmptyBody() async throws {
+        let accepts = LockedBox<[String]>([])
+        let client = makeClientAnswering { request in
+            accepts.mutate { $0.append(request.value(forHTTPHeaderField: "Accept") ?? "") }
+            return .empty(statusCode: 200)
+        }
+        #expect(try await client.salesReport(vendorNumber: "1", reportDate: "2026-01-01") == nil)
+        #expect(try await client.financeReport(vendorNumber: "1", reportDate: "2026-09") == nil)
+        #expect(accepts.value == ["application/a-gzip", "application/a-gzip"])
+    }
 }

@@ -73,6 +73,15 @@ struct BuildResource: Codable, Sendable {
     }
 }
 
+/// `{"data": <resource> | null}`: what a to-one relationship read answers.
+///
+/// ``ASCResponse`` requires `data`, which is right for a resource read by id but not for
+/// a relationship that can be unset: App Store Connect answers that with `200` and
+/// `"data": null`. See ``AppStoreConnectClient/getToOne(_:)``.
+struct NullableResourceEnvelope<T: Decodable & Sendable>: Decodable, Sendable {
+    let data: T?
+}
+
 // MARK: - Shared lookups
 
 extension AppStoreConnectClient {

@@ -22,6 +22,11 @@ request is a separate write operation. For complete multi-segment data, use
 `analyticsReportSegments` and download each segment; the convenience method reads
 only the first one, with rows capped by `maxRows`.
 
+Reading analytics needs a key with the **Admin**, **Finance**, or **Sales and
+Reports** role, and creating a report request needs **Admin**. A key that reads apps,
+builds, TestFlight, and Xcode Cloud without one of those roles receives `403`; the
+thrown ``ASCError`` names the roles in its message (see ``ASCError/addingHint(_:)``).
+
 ### Sales and trends
 
 ```swift
@@ -34,10 +39,12 @@ if let sales {
 ```
 
 The vendor number comes from App Store Connect's financial reporting settings;
-the API cannot discover it. Reporting permissions differ from Xcode Cloud
-permissions, so a key that reads CI builds can still receive `403` here.
-Sales reports return `nil` for Apple's `404` response, including dates with no
-report or data that has not been processed yet.
+the API cannot discover it. Sales reports need a Team key with the **Finance** or
+**Sales and Reports** role, so a key that reads CI builds can still receive `403`
+here; Individual keys cannot read them at all. Sales reports return `nil` for
+Apple's `404` response, including dates with no report or data that has not been
+processed yet, and for an empty body. The client asks for `application/a-gzip`, the
+media type Apple serves these reports under.
 
 ### Finance reports
 
@@ -51,7 +58,8 @@ let proceeds = try await client.financeReport(
 month, and a month's report appears only after it closes, so the current month
 returns `nil`. Leave `regionCode` out to get every region in one report: the client
 sends `ZZ` for `FINANCIAL` and `Z1` for `FINANCE_DETAIL`, which rejects `ZZ`. The
-key needs access to Payments and Financial Reports.
+key needs to be a Team key with the **Finance** role; a Sales and Reports key cannot
+read finance reports.
 
 ``ReportTable`` parses the downloaded text. Analytics segments use comma-separated
 data, while sales and finance reports use tab-separated data; gzip payloads are inflated before

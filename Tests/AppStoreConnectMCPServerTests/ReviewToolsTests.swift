@@ -127,4 +127,89 @@ struct ReviewToolsTests {
         )
         #expect(text(result).contains("REJECTED"))
     }
+
+    @Test("asc_phased_release_status answers data null as 'not configured', as the live API sends it")
+    func phasedReleaseDataNull() async throws {
+        let result = try await call(
+            "asc_phased_release_status",
+            ["version_id": .string("1234567890")],
+            [
+                jsonCanned(
+                    [
+                        "data": NSNull(),
+                        "links": [
+                            "self": "https://api.example.test/v1/appStoreVersions/1234567890/appStoreVersionPhasedRelease"
+                        ],
+                    ],
+                    pathContains: "appStoreVersionPhasedRelease"
+                )
+            ]
+        )
+        #expect(result.isError != true)
+        let payload = text(result)
+        #expect(payload.contains("\"configured\":false"))
+        #expect(payload.contains("has no phased release configured"))
+    }
+
+    @Test("asc_review_details names a review detail answered with data null instead of failing")
+    func reviewDetailsDataNull() async throws {
+        let result = try await call(
+            "asc_review_details",
+            ["app_id": .string("123"), "version_id": .string("v1")],
+            [
+                jsonCanned(["data": NSNull(), "links": [:]], pathContains: "appStoreReviewDetail"),
+                jsonCanned(
+                    ["data": ["id": "bd1", "attributes": ["contactEmail": "beta@example.com"]]],
+                    pathContains: "betaAppReviewDetail"
+                ),
+            ]
+        )
+        let payload = text(result)
+        #expect(payload.contains("beta@example.com"))
+        #expect(payload.contains("No App Store review detail is filled in for App Store version v1."))
+        #expect(!payload.contains("No Beta App Review detail"))
+    }
+
+    @Test("asc_signing_assets never sends the certificate sort Apple rejects")
+    func signingAssetsWithoutRejectedSort() async throws {
+        // A request still carrying `sort=expirationDate` gets Apple's 400, as live.
+        let rejected = jsonCanned(
+            [
+                "errors": [
+                    [
+                        "status": "400", "code": "PARAMETER_ERROR.INVALID",
+                        "title": "A parameter has an invalid value",
+                        "detail": "'expirationDate' is not a valid sort value",
+                    ]
+                ]
+            ],
+            statusCode: 400,
+            pathContains: "sort=expirationDate"
+        )
+        let later = ISO8601DateFormatter().string(from: Date().addingTimeInterval(20 * 86400))
+        let sooner = ISO8601DateFormatter().string(from: Date().addingTimeInterval(2 * 86400))
+        let result = try await call(
+            "asc_signing_assets",
+            [:],
+            [
+                rejected,
+                jsonCanned(
+                    [
+                        "data": [
+                            ["id": "c-later", "attributes": ["displayName": "Later", "expirationDate": later]],
+                            ["id": "c-sooner", "attributes": ["displayName": "Sooner", "expirationDate": sooner]],
+                        ]
+                    ],
+                    pathContains: "/v1/certificates"
+                ),
+                jsonCanned(["data": []], pathContains: "/v1/profiles"),
+            ]
+        )
+        #expect(result.isError != true)
+        let payload = text(result)
+        let soonerRange = try #require(payload.range(of: "\"id\":\"c-sooner\""))
+        let laterRange = try #require(payload.range(of: "\"id\":\"c-later\""))
+        #expect(soonerRange.lowerBound < laterRange.lowerBound, "certificates come back soonest expiry first")
+        #expect(!MCPMockURLProtocol.observedRequests().contains { $0.url.contains("sort=") })
+    }
 }

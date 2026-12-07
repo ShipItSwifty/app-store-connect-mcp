@@ -82,4 +82,22 @@ struct ClientTests {
         let fraction = await client.rateLimiter.usageFraction
         #expect(fraction == 0.6)
     }
+
+    @Test("The Accept header follows the media type each path is documented to answer in")
+    func acceptedMediaTypes() {
+        let accept = AppStoreConnectClient.acceptedMediaType(forPath:)
+        #expect(accept("/v1/apps/1234567890/perfPowerMetrics") == "application/vnd.apple.xcode-metrics+json")
+        #expect(accept("/v1/builds/1234567890/perfPowerMetrics") == "application/vnd.apple.xcode-metrics+json")
+        #expect(accept("/v1/diagnosticSignatures/sig-1/logs") == "application/vnd.apple.diagnostic-logs+json")
+        #expect(accept("/v1/salesReports") == "application/a-gzip")
+        #expect(accept("/v1/financeReports") == "application/a-gzip")
+        // Behind a proxy `serverURL` the API path is prefixed; the match still holds.
+        #expect(accept("/proxy/v1/apps/1/perfPowerMetrics") == "application/vnd.apple.xcode-metrics+json")
+        for path in [
+            "/v1/apps", "/v1/apps/1", "/v1/builds/1/diagnosticSignatures", "/v1/diagnosticSignatures/1",
+            "/v1/salesReports/extra", "/v1/apps/1/perfPowerMetrics/extra", "/v2/inAppPurchases/1", "/", "",
+        ] {
+            #expect(accept(path) == "application/json", "\(path)")
+        }
+    }
 }

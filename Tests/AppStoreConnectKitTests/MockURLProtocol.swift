@@ -224,6 +224,21 @@ func makeClientRouting(
     )
 }
 
+/// Builds a client whose every request goes to `handler`, so a test can answer the way
+/// App Store Connect does for what it was sent (its path, query, or headers).
+func makeClientAnswering(
+    _ handler: @escaping @Sendable (URLRequest) -> MockHTTPResponse
+) -> AppStoreConnectClient {
+    AppStoreConnectClient(
+        keyID: "KEY",
+        issuerID: "ISSUER",
+        privateKeyData: Data("placeholder".utf8),
+        session: makeMockSession(handler: handler),
+        tokenProvider: { "test-token" },
+        retryPolicy: .disabled
+    )
+}
+
 func makeMockSession(handler: @escaping @Sendable (URLRequest) -> MockHTTPResponse) -> URLSession {
     let sessionID = UUID().uuidString
     MockURLProtocol.registerHandler(handler, for: sessionID)

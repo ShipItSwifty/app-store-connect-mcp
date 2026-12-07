@@ -1,4 +1,5 @@
 import Foundation
+import Logging
 
 // MARK: - Sales and analytics reporting
 //
@@ -6,10 +7,40 @@ import Foundation
 // rather than JSON:API resources, and the analytics side is a four-hop walk
 // (request → report → instance → segment) before any data exists.
 //
-// Access here is role-dependent in a way the rest of the API is not: sales and
-// finance reports need a key with the Finance or Sales role, which is *not* the Team
-// key the `ci*` endpoints require. A 403 here on a key that reads Xcode Cloud fine is
-// expected, not a bug.
+// Access here is role-dependent in a way the rest of the API is not, and a key that
+// reads apps, builds, TestFlight and Xcode Cloud fine is refused with 403 here unless it
+// has one of these roles (Apple's "Analytics", "Downloading Analytics Reports" and
+// "Sales and Finance" documentation):
+//
+//   * analytics reports: Admin, Finance, or Sales and Reports to list and download;
+//     only Admin can create or delete a report request;
+//   * sales and trends reports: Finance or Sales and Reports, on a Team key;
+//   * finance reports: Finance, on a Team key (Sales and Reports cannot read them).
+//
+// Individual keys cannot read sales or finance reports at all. Each 403 thrown from
+// here carries that requirement (see `AccessRequirement`).
+
+private let reportingLogger = Logger.forType(subsystem: "AppStoreConnectKit", AccessRequirement.self)
+
+/// What each reporting endpoint requires of the API key, appended to a `403`.
+enum AccessRequirement {
+    /// Listing analytics report requests, reports, instances and segments.
+    static let analyticsRead =
+        "Analytics reports need an API key with the Admin, Finance, or Sales and Reports role; "
+        + "a key with only Developer, App Manager, Marketing or Customer Support access is refused "
+        + "even though it can read apps, builds, TestFlight and Xcode Cloud."
+    /// Creating or deleting an analytics report request.
+    static let analyticsManage =
+        "Creating or deleting an analytics report request needs an API key with the Admin role."
+    /// Sales and Trends reports.
+    static let salesReports =
+        "Sales and Trends reports need a Team API key with the Finance or Sales and Reports role; "
+        + "Individual keys cannot read them."
+    /// Finance (Payments and Financial Reports) reports.
+    static let financeReports =
+        "Finance reports need a Team API key with the Finance role; a Sales and Reports key "
+        + "cannot read them, and Individual keys cannot read them."
+}
 
 /// One analytics report request — the standing subscription that produces reports.
 public struct ASCAnalyticsReportRequest: Codable, Sendable {
@@ -172,11 +203,16 @@ extension AppStoreConnectClient {
     ///
     /// Reports only exist under a request, and a request is created once and then
     /// produces data daily — so a caller checks here before creating another.
+    ///
+    /// Needs a key with the Admin, Finance, or Sales and Reports role. Any other key gets
+    /// a `403`, which is thrown with that requirement added to its message.
     public func analyticsReportRequests(
         appID: String,
         limit: Int = 50
     ) async throws -> ASCListResponse<ASCAnalyticsReportRequest> {
-        try await getAll("/v1/apps/\(appID)/analyticsReportRequests", limit: limit)
+        try await explainingForbidden(AccessRequirement.analyticsRead) {
+            try await getAll("/v1/apps/\(appID)/analyticsReportRequests", limit: limit)
+        }
     }
 
     /// Creates an analytics report request for an app.
@@ -185,8 +221,9 @@ extension AppStoreConnectClient {
     ///   - appID: App Store Connect app id.
     ///   - accessType: `ONGOING` (daily, from the request date forward) or
     ///     `ONE_TIME_SNAPSHOT` (a one-off backfill).
-    /// - Note: This is a write. Apple starts producing data the following day, so the
-    ///   reports of a fresh request are empty for a while.
+    /// - Note: This is a write, and needs a key with the Admin role. Apple starts
+    ///   producing data the following day, so the reports of a fresh request are empty
+    ///   for a while.
     public func createAnalyticsReportRequest(
         appID: String,
         accessType: String = "ONGOING"
@@ -198,7 +235,11 @@ extension AppStoreConnectClient {
                 relationships: .init(app: .init(data: .init(type: "apps", id: appID)))
             )
         )
-        let response: ASCResponse<ASCAnalyticsReportRequest> = try await post("/v1/analyticsReportRequests", body: body)
+        let response: ASCResponse<ASCAnalyticsReportRequest> = try await explainingForbidden(
+            AccessRequirement.analyticsManage
+        ) {
+            try await post("/v1/analyticsReportRequests", body: body)
+        }
         return response.data
     }
 
@@ -219,7 +260,9 @@ extension AppStoreConnectClient {
         var query: [String: String] = [:]
         if let category { query["filter[category]"] = category }
         if let name { query["filter[name]"] = name }
-        return try await getAll("/v1/analyticsReportRequests/\(requestID)/reports", query: query, limit: limit)
+        return try await explainingForbidden(AccessRequirement.analyticsRead) {
+            try await getAll("/v1/analyticsReportRequests/\(requestID)/reports", query: query, limit: limit)
+        }
     }
 
     /// Lists the processing dates available for a report.
@@ -232,7 +275,9 @@ extension AppStoreConnectClient {
         var query: [String: String] = [:]
         if let granularity { query["filter[granularity]"] = granularity }
         if let processingDate { query["filter[processingDate]"] = processingDate }
-        return try await getAll("/v1/analyticsReports/\(reportID)/instances", query: query, limit: limit)
+        return try await explainingForbidden(AccessRequirement.analyticsRead) {
+            try await getAll("/v1/analyticsReports/\(reportID)/instances", query: query, limit: limit)
+        }
     }
 
     /// Lists the downloadable segments of a report instance.
@@ -240,7 +285,9 @@ extension AppStoreConnectClient {
         instanceID: String,
         limit: Int = 50
     ) async throws -> ASCListResponse<ASCAnalyticsReportSegment> {
-        try await getAll("/v1/analyticsReportInstances/\(instanceID)/segments", limit: limit)
+        try await explainingForbidden(AccessRequirement.analyticsRead) {
+            try await getAll("/v1/analyticsReportInstances/\(instanceID)/segments", limit: limit)
+        }
     }
 
     /// Downloads a report segment and inflates it into a table.
@@ -332,13 +379,14 @@ extension AppStoreConnectClient {
     ///     `YYYY-MM` (monthly), or `YYYY` (yearly).
     ///   - frequency: `DAILY`, `WEEKLY`, `MONTHLY`, or `YEARLY`.
     ///   - reportType: `SALES`, `SUBSCRIPTION`, `SUBSCRIPTION_EVENT`, `SUBSCRIBER`, …
-    ///   - reportSubType: `SUMMARY`, `DETAILED`, or `OPT_IN`.
-    ///   - version: Report version — `1_0` for sales, `1_2`/`1_3` for subscriptions.
+    ///   - reportSubType: `SUMMARY` or `DETAILED` (each report type accepts only some;
+    ///     Apple's `GET /v1/salesReports` documentation tabulates them).
+    ///   - version: Report version — `1_0` for sales, `1_3` for the subscription reports.
     ///   - maxRows: Rows to keep.
     /// - Returns: The table, or `nil` when Apple has no report for that date (a 404,
     ///   which is the normal answer for a day with no sales or one not yet processed).
-    /// - Note: Needs a key with the Finance or Sales role — *not* the Team key the
-    ///   Xcode Cloud endpoints require.
+    /// - Note: Needs a Team key with the Finance or Sales and Reports role. Any other
+    ///   key gets a `403`, which is thrown with that requirement added to its message.
     public func salesReport(
         vendorNumber: String,
         reportDate: String,
@@ -356,7 +404,9 @@ extension AppStoreConnectClient {
             "filter[reportSubType]": reportSubType,
         ]
         if let version { query["filter[version]"] = version }
-        return try await gzippedReportTable("/v1/salesReports", query: query, maxRows: maxRows)
+        return try await explainingForbidden(AccessRequirement.salesReports) {
+            try await gzippedReportTable("/v1/salesReports", query: query, maxRows: maxRows)
+        }
     }
 
     /// Downloads a finance report (Payments and Financial Reports) as a table.
@@ -373,8 +423,9 @@ extension AppStoreConnectClient {
     ///   - maxRows: Rows to keep.
     /// - Returns: The table, or `nil` when Apple has no report for that month and
     ///   region (a 404 — the normal answer for a month not yet closed).
-    /// - Note: Needs a key with access to Payments and Financial Reports; a key without
-    ///   it gets a 403 here while other calls still succeed.
+    /// - Note: Needs a Team key with the Finance role; a Sales and Reports key cannot
+    ///   read finance reports. Any other key gets a `403`, which is thrown with that
+    ///   requirement added to its message, while other calls still succeed.
     public func financeReport(
         vendorNumber: String,
         reportDate: String,
@@ -388,7 +439,24 @@ extension AppStoreConnectClient {
             "filter[regionCode]": regionCode ?? Self.allRegionsCode(forFinanceReportType: reportType),
             "filter[reportType]": reportType,
         ]
-        return try await gzippedReportTable("/v1/financeReports", query: query, maxRows: maxRows)
+        return try await explainingForbidden(AccessRequirement.financeReports) {
+            try await gzippedReportTable("/v1/financeReports", query: query, maxRows: maxRows)
+        }
+    }
+
+    /// Runs `operation`, adding `requirement` to a `403` it throws so the caller learns
+    /// which key role the endpoint needs instead of only that the key was refused.
+    private func explainingForbidden<T: Sendable>(
+        _ requirement: String,
+        _ operation: () async throws -> T
+    ) async throws -> T {
+        do {
+            return try await operation()
+        } catch let error as ASCError {
+            guard case .apiError(let statusCode, _) = error, statusCode == 403 else { throw error }
+            reportingLogger.error("ASC API 403 on a reporting endpoint; the key lacks the role it needs")
+            throw error.addingHint(requirement)
+        }
     }
 
     /// The region code that covers every region for a finance report type.
@@ -398,6 +466,9 @@ extension AppStoreConnectClient {
 
     /// Fetches a tab-separated, usually gzipped report and parses it, treating a 404
     /// ("no report for that date") as `nil` rather than an error.
+    ///
+    /// An empty 2xx body is read as "no report" too: an empty table would claim a
+    /// report exists that has no header and no rows.
     private func gzippedReportTable(
         _ path: String,
         query: [String: String],
@@ -405,6 +476,7 @@ extension AppStoreConnectClient {
     ) async throws -> ReportTable? {
         do {
             let data = try await getRaw(path, query: query)
+            guard !data.isEmpty else { return nil }
             let text =
                 Gzip.looksLikeGzip(data) ? try Gzip.decompressText(data) : String(decoding: data, as: UTF8.self)
             return ReportTable(text: text, separator: "\t", maxRows: maxRows)
