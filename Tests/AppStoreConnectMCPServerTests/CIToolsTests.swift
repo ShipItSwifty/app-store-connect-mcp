@@ -151,7 +151,24 @@ struct CIToolsTests {
         }
         let message = error?.localizedDescription ?? ""
         #expect(message.contains("downloads.example.test"))
-        #expect(message.contains("asc_ci_get_artifacts"))
+        #expect(message.components(separatedBy: "asc_ci_get_artifacts").count == 2, "the hint appears once")
+        #expect(MCPMockURLProtocol.observedRequests().isEmpty, "nothing is fetched")
+    }
+
+    @Test(
+        "asc_ci_analyze_log refuses a plain http or credentialed URL without the artifact-listing hint",
+        arguments: [
+            "http://downloads.example.test/logs/xcodebuild.log",
+            "https://user:secret@downloads.example.test/logs/xcodebuild.log",
+        ]
+    )
+    func analyzeLogRefusesMalformedURLWithoutHint(url: String) async throws {
+        let client = makeMockMCPClient([])
+        let error = await #expect(throws: ASCError.self) {
+            _ = try await CITools.call(name: "asc_ci_analyze_log", arguments: ["download_url": .string(url)]) { client }
+        }
+        let message = error?.localizedDescription ?? ""
+        #expect(!message.contains("asc_ci_get_artifacts"), "\(message)")
         #expect(MCPMockURLProtocol.observedRequests().isEmpty, "nothing is fetched")
     }
 

@@ -165,9 +165,9 @@ enum CITools {
             description: """
                 List the downloadable artifacts for one build action (log bundle, xcresult, \
                 build products): file type, file name, size, and a signed download URL. \
-                Lists only; nothing is downloaded. Pass a text-log URL to \
-                asc_ci_analyze_log to parse it; xcresult and zipped bundles cannot be \
-                parsed by this server.
+                Lists only; nothing is downloaded. Pass a log or log-bundle URL, exactly as \
+                returned, to asc_ci_analyze_log to parse it; xcresult bundles and build \
+                products cannot be parsed by this server.
                 """,
             arguments: [
                 .string("build_action_id", "Xcode Cloud build action id.", required: true)
@@ -202,7 +202,8 @@ enum CITools {
                 Like asc_ci_failure_report, but also downloads every failed action's text-log \
                 artifacts and parses them into structured findings (compiler errors, linker \
                 failures, code-signing errors, per-test failures) with file/line where available. \
-                Binary artifacts (xcresult, zipped log bundles) are listed under skippedArtifacts.
+                Zipped log bundles are expanded and parsed; binary artifacts (xcresult bundles, \
+                build products) are listed under skippedArtifacts.
                 """,
             arguments: [
                 .string("build_run_id", "Xcode Cloud build run id.", required: true),
@@ -253,14 +254,15 @@ enum CITools {
                 Parse raw CI log text (or a downloaded text artifact) into structured findings: \
                 compiler errors/warnings, linker errors, code-signing errors, fatal errors, and \
                 test failures, each with file/line when present. Provide either 'text' or \
-                'download_url'. Only an https URL that asc_ci_get_artifacts or asc_ci_failure_report \
-                returned in this session is downloaded; any other URL is refused unfetched.
+                'download_url'. A download starts only at an https URL that asc_ci_get_artifacts, \
+                asc_ci_failure_report or asc_ci_latest_failure returned earlier in the life of the server process, \
+                passed exactly as returned; any other URL is refused unfetched.
                 """,
             arguments: [
                 .string("text", "Raw log text to analyze."),
                 .string(
                     "download_url",
-                    "Signed https artifact URL returned by asc_ci_get_artifacts or asc_ci_failure_report in this session."
+                    "Signed https artifact URL, exactly as asc_ci_get_artifacts or asc_ci_failure_report returned it."
                 ),
             ]
         ) { args, makeClient in
@@ -271,7 +273,9 @@ enum CITools {
             let client = try makeClient()
             do {
                 return try json(await client.analyzeArtifactLog(from: downloadURL))
-            } catch ASCError.invalidConfiguration(let reason) {
+            } catch ASCError.invalidConfiguration(let reason) where isWellFormedDownloadURL(downloadURL) {
+                // A well-formed https URL is refused only because no response returned it, so
+                // say which tools return one; the scheme and userinfo refusals stand alone.
                 throw ASCError.invalidConfiguration(
                     reason: reason
                         + " Call asc_ci_get_artifacts or asc_ci_failure_report for the build first, "
@@ -368,6 +372,16 @@ enum CITools {
     }
 
     // MARK: - Helpers
+
+    /// Whether `value` is an `https` URL with a host and no user name or password: the only
+    /// kind of download URL the client refuses for not having been returned by a response.
+    static func isWellFormedDownloadURL(_ value: String) -> Bool {
+        guard let url = URL(string: value.trimmingCharacters(in: .whitespacesAndNewlines)),
+            url.scheme?.lowercased() == "https",
+            url.host?.isEmpty == false
+        else { return false }
+        return url.user == nil && url.password == nil
+    }
 
     /// `asc_ci_get_build_run` payload: the run and its actions, plus computed
     /// durations so a timeout (a run near Xcode Cloud's 120-minute ceiling) is

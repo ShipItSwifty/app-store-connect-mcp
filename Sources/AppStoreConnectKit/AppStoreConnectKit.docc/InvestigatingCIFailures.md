@@ -31,8 +31,9 @@ if let runID = latest.buildRunID {
 
 ``CIFailureReportWithLogs`` combines API issues with findings parsed from text
 logs and ZIP log bundles. Downloads use short-lived signed URLs without the API
-authorization header, only over `https`, and only from hosts that this client's own
-App Store Connect responses named (see ``AppStoreConnectClient/downloadArtifact(from:)``).
+authorization header. A download starts only at an `https` URL exactly as one of this
+client's own App Store Connect responses returned it, and is redirected only to another
+`https` host name (see ``AppStoreConnectClient/downloadArtifact(from:)``).
 Fetch them shortly after listing artifacts.
 
 Binary artifacts, expired URLs, and unreadable logs are recorded in

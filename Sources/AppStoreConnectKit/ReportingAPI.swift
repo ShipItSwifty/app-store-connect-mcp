@@ -293,9 +293,10 @@ extension AppStoreConnectClient {
     /// Downloads a report segment and inflates it into a table.
     ///
     /// Segment URLs are signed and short-lived, so fetch them right before use. The URL
-    /// must come from ``analyticsReportSegments(instanceID:limit:)`` on this client: the
-    /// download rules of ``downloadArtifact(from:)`` apply, and a body over 256 MiB is
-    /// refused rather than parsed.
+    /// must be passed exactly as ``analyticsReportSegments(instanceID:limit:)`` on this
+    /// client returned it: the download rules of ``downloadArtifact(from:)`` apply, and a
+    /// body over 256 MiB is refused rather than parsed (a bound on what is parsed, not on
+    /// the memory used while the body arrives).
     public func downloadAnalyticsSegment(
         url: String,
         maxRows: Int = 200

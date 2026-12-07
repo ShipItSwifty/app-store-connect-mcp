@@ -38,6 +38,8 @@ public struct NoContentResponse: EmptyBodyResponse {
 /// ```
 public actor AppStoreConnectClient {
     private static let baseURL = URL(string: "https://api.appstoreconnect.apple.com")!
+    /// App Store Connect's own API origin, which a pass-through proxy's `links.next` names.
+    private static let appleAPIOrigin = URLOrigin(baseURL)
 
     private let keyID: String
     private let issuerID: String
@@ -59,13 +61,15 @@ public actor AppStoreConnectClient {
     /// an entry stays valid for the life of the client; see ``appID(bundleID:)``.
     var appsByBundleID: [String: ASCApp] = [:]
 
-    /// Hosts that App Store Connect responses decoded by this client have named as download
-    /// locations (artifact `downloadUrl`s, analytics segment `url`s). Downloads go only to
+    /// The download URLs, exactly as returned, that App Store Connect responses decoded by
+    /// this client have named (artifact `downloadUrl`s, analytics segment `url`s), newest
+    /// last and bounded by ``returnedDownloadURLCapacity``. A download must start at one of
     /// these; see ``downloadArtifact(from:)``.
-    var namedDownloadHosts: Set<String> = []
+    var returnedDownloadURLs = RecentStrings(capacity: AppStoreConnectClient.returnedDownloadURLCapacity)
 
     /// The most bytes a download that is parsed in memory may return: a text log, a zipped
-    /// log bundle, or an analytics report segment.
+    /// log bundle, or an analytics report segment. It bounds what is parsed, not the memory
+    /// `URLSession` uses while the body arrives.
     var parsedDownloadLimit = AppStoreConnectClient.defaultParsedDownloadLimit
 
     /// The JWT token generator used for authentication.
@@ -153,7 +157,9 @@ public actor AppStoreConnectClient {
     ///
     /// A `links.next` is followed only when it has the API base URL's scheme, host and
     /// port; one that names another origin throws ``ASCError/invalidConfiguration(reason:)``
-    /// before any request is sent, so the API credential never leaves the API host.
+    /// before any request is sent, so the API credential never leaves the API host. A
+    /// relative link resolves against the base URL first, and behind a proxy `serverURL` a
+    /// link on App Store Connect's own origin is re-anchored on `serverURL`.
     ///
     /// - Parameters:
     ///   - path: The API path (e.g. `"/v1/ciProducts"`).
@@ -177,7 +183,7 @@ public actor AppStoreConnectClient {
             collected += page.data
             guard collected.count < limit,
                 let next = page.links?.next,
-                let nextURL = URL(string: next)
+                let nextURL = nextPageURL(for: next)
             else { break }
 
             let request = try await buildRequest(url: nextURL, method: "GET", body: nil as EmptyBody?)
@@ -186,6 +192,36 @@ public actor AppStoreConnectClient {
         }
 
         return ASCListResponse(data: Array(collected.prefix(limit)), links: page.links)
+    }
+
+    /// Resolves a `links.next` value to the URL of the next page.
+    ///
+    /// A relative or scheme-relative link resolves against the API base URL. Behind a proxy
+    /// `serverURL`, a link on App Store Connect's own origin (from a proxy that relays Apple's
+    /// body verbatim) keeps its path and query but moves onto `serverURL`, as `asc_api_get`
+    /// does with a pasted link. Any other origin is returned unchanged, for
+    /// ``buildRequest(url:method:body:)`` to refuse.
+    ///
+    /// The guarantee is the configured scheme, host and port. A proxy's path prefix is not
+    /// a boundary, since a link may resolve outside it, so a proxy should not share its
+    /// origin with anything untrusted.
+    func nextPageURL(for link: String) -> URL? {
+        guard let resolved = URL(string: link, relativeTo: serverURL ?? Self.baseURL)?.absoluteURL else {
+            return nil
+        }
+        guard let serverURL,
+            let appleOrigin = Self.appleAPIOrigin,
+            URLOrigin(resolved) == appleOrigin,
+            apiOrigin != appleOrigin,
+            var components = URLComponents(url: serverURL, resolvingAgainstBaseURL: false),
+            let link = URLComponents(url: resolved, resolvingAgainstBaseURL: false)
+        else { return resolved }
+
+        var prefix = components.percentEncodedPath
+        if prefix.hasSuffix("/") { prefix.removeLast() }
+        components.percentEncodedPath = prefix + link.percentEncodedPath
+        components.percentEncodedQuery = link.percentEncodedQuery
+        return components.url
     }
 
     /// Perform a POST request with a body and decode the response.
@@ -307,13 +343,15 @@ public actor AppStoreConnectClient {
         body: Body?
     ) async throws -> URLRequest {
         let apiOrigin = try requiredAPIOrigin()
-        guard URLOrigin(url) == apiOrigin else {
-            let target = URLOrigin(url)?.description ?? "a URL with no usable host"
-            logger.error("Refused an authenticated request to \(target); the API origin is \(apiOrigin)")
+        let target = URLOrigin(url)
+        guard let target, target == apiOrigin else {
+            let why =
+                target.map { "its \($0.differences(from: apiOrigin)) does not match the API base URL" }
+                ?? "it has no usable scheme and host"
+            logger.error("Refused an authenticated request to \(target?.description ?? "a URL with no host")")
             throw ASCError.invalidConfiguration(
-                reason: "Refused to send an authenticated request to \(target): App Store Connect credentials "
-                    + "are sent only to \(apiOrigin). A response (for example its links.next) named another host, "
-                    + "so that request was not made."
+                reason: "Refused to send an authenticated request to \(target?.description ?? url.absoluteString): "
+                    + "\(why). App Store Connect credentials are sent only to \(apiOrigin), so that request was not made."
             )
         }
 
@@ -411,13 +449,13 @@ public actor AppStoreConnectClient {
 
     /// Decodes a 2xx body, naming the request and the target type when it does not fit.
     ///
-    /// A decoded value that names download URLs (``DownloadURLSource``) has their hosts
-    /// recorded in ``namedDownloadHosts``, so a later download from them is allowed.
+    /// A decoded value that names download URLs (``DownloadURLSource``) has them recorded in
+    /// ``returnedDownloadURLs``, so a later download may start at one of them.
     private func decode<T: Decodable>(_ data: Data, for request: URLRequest) throws -> T {
         do {
             let value = try decoder.decode(T.self, from: data)
             if let source = value as? any DownloadURLSource {
-                recordDownloadHosts(source.downloadURLs)
+                recordDownloadURLs(source.downloadURLs)
             }
             return value
         } catch let decodingError as DecodingError {
