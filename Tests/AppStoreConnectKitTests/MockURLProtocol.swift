@@ -13,6 +13,9 @@ enum MockHTTPResponse: Sendable {
     case failure(URLError.Code)
     /// Never answers: the request stays in flight until it is cancelled.
     case stall
+    /// Redirects to `location`, the way an HTTP server does with a `3xx` and a `Location`
+    /// header. Whether it is followed is up to the session and the task's delegate.
+    case redirect(statusCode: Int, location: String)
 
     static func json(_ object: Any, statusCode: Int = 200) -> MockHTTPResponse {
         let data = try! JSONSerialization.data(withJSONObject: object)
@@ -227,12 +230,14 @@ func makeClientRouting(
 /// Builds a client whose every request goes to `handler`, so a test can answer the way
 /// App Store Connect does for what it was sent (its path, query, or headers).
 func makeClientAnswering(
+    serverURL: URL? = nil,
     _ handler: @escaping @Sendable (URLRequest) -> MockHTTPResponse
 ) -> AppStoreConnectClient {
     AppStoreConnectClient(
         keyID: "KEY",
         issuerID: "ISSUER",
         privateKeyData: Data("placeholder".utf8),
+        serverURL: serverURL,
         session: makeMockSession(handler: handler),
         tokenProvider: { "test-token" },
         retryPolicy: .disabled
@@ -278,12 +283,22 @@ final class MockURLProtocol: URLProtocol {
             client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
             return
         }
-        let response = handler(request)
+        answer(request, with: handler(request), handler: handler)
+    }
+
+    private func answer(
+        _ request: URLRequest,
+        with response: MockHTTPResponse,
+        handler: @Sendable (URLRequest) -> MockHTTPResponse
+    ) {
         switch response {
         case .stall:
             return
         case .failure(let code):
             client?.urlProtocol(self, didFailWithError: URLError(code))
+            return
+        case .redirect(let statusCode, let location):
+            redirect(request, statusCode: statusCode, location: location, handler: handler)
             return
         case .response:
             break
@@ -302,6 +317,64 @@ final class MockURLProtocol: URLProtocol {
         client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: response.body)
         client?.urlProtocolDidFinishLoading(self)
+    }
+
+    /// Answers with a redirect to `location`. The redirected request keeps every header of
+    /// the original, `Authorization` included, which is what swift-corelibs-foundation's
+    /// HTTP loader does; a test therefore sees the credential reach the new host unless the
+    /// task's delegate refuses the redirect.
+    private func redirect(
+        _ request: URLRequest,
+        statusCode: Int,
+        location: String,
+        handler: @Sendable (URLRequest) -> MockHTTPResponse
+    ) {
+        let redirectAnswer = MockHTTPResponse.response(statusCode: statusCode, headers: ["Location": location], body: Data())
+        guard let url = request.url,
+            let target = URL(string: location, relativeTo: url)?.absoluteURL,
+            let redirectResponse = HTTPURLResponse(
+                url: url,
+                statusCode: statusCode,
+                httpVersion: nil,
+                headerFields: ["Location": location]
+            )
+        else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        var redirected = request
+        redirected.url = target
+
+        #if canImport(FoundationNetworking)
+        // swift-corelibs-foundation traps when a URLProtocol reports a redirect, so do what
+        // its HTTP loader does instead: ask the task's delegate, then follow or stop.
+        guard let task, let delegate = task.delegate else {
+            answer(redirected, with: handler(redirected), handler: handler)
+            return
+        }
+        let decision = LockedBox<URLRequest??>(nil)
+        delegate.urlSession(
+            URLSession.shared,
+            task: task,
+            willPerformHTTPRedirection: redirectResponse,
+            newRequest: redirected
+        ) { followed in
+            decision.mutate { $0 = .some(followed) }
+        }
+        switch decision.value {
+        case .some(.some(let followed)):
+            answer(followed, with: handler(followed), handler: handler)
+        case .some(.none):
+            answer(request, with: redirectAnswer, handler: handler)
+        case .none:
+            client?.urlProtocol(self, didFailWithError: URLError(.unknown))
+        }
+        #else
+        // Foundation asks the task's delegate and, if it follows, loads the new request in a
+        // new protocol instance; if not, the 3xx delivered next is the response.
+        client?.urlProtocol(self, wasRedirectedTo: redirected, redirectResponse: redirectResponse)
+        answer(request, with: redirectAnswer, handler: handler)
+        #endif
     }
 
     override func stopLoading() {}

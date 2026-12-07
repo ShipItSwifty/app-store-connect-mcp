@@ -43,6 +43,9 @@ public actor AppStoreConnectClient {
     private let issuerID: String
     private let privateKeyData: Data
     private let serverURL: URL?
+    /// The scheme, host and port of the API base URL: the only origin an authenticated
+    /// request may target. `nil` when `serverURL` has no host, which every request reports.
+    private let apiOrigin: URLOrigin?
     /// The URL session used for outbound HTTP. Package-internal so sibling
     /// extensions (e.g. artifact download) can reuse the configured session.
     let session: URLSession
@@ -55,6 +58,15 @@ public actor AppStoreConnectClient {
     /// Apps already resolved by bundle id. A bundle id never moves to another app, so
     /// an entry stays valid for the life of the client; see ``appID(bundleID:)``.
     var appsByBundleID: [String: ASCApp] = [:]
+
+    /// Hosts that App Store Connect responses decoded by this client have named as download
+    /// locations (artifact `downloadUrl`s, analytics segment `url`s). Downloads go only to
+    /// these; see ``downloadArtifact(from:)``.
+    var namedDownloadHosts: Set<String> = []
+
+    /// The most bytes a download that is parsed in memory may return: a text log, a zipped
+    /// log bundle, or an analytics report segment.
+    var parsedDownloadLimit = AppStoreConnectClient.defaultParsedDownloadLimit
 
     /// The JWT token generator used for authentication.
     public let jwtGenerator: JWTGenerator
@@ -96,6 +108,7 @@ public actor AppStoreConnectClient {
         self.issuerID = issuerID
         self.privateKeyData = privateKeyData
         self.serverURL = serverURL
+        self.apiOrigin = URLOrigin(serverURL ?? AppStoreConnectClient.baseURL)
         self.session = session
         self.tokenProvider = tokenProvider
         self.retryPolicy = retryPolicy
@@ -137,6 +150,10 @@ public actor AppStoreConnectClient {
     /// the page size would lose the rest without any signal. This walks the pages
     /// instead, and the returned envelope's `links` are those of the final page —
     /// a non-nil `next` there means `limit` cut the walk short.
+    ///
+    /// A `links.next` is followed only when it has the API base URL's scheme, host and
+    /// port; one that names another origin throws ``ASCError/invalidConfiguration(reason:)``
+    /// before any request is sent, so the API credential never leaves the API host.
     ///
     /// - Parameters:
     ///   - path: The API path (e.g. `"/v1/ciProducts"`).
@@ -281,11 +298,25 @@ public actor AppStoreConnectClient {
 
     /// Builds an authorized request against an already-resolved URL — used for
     /// pagination, where the `links.next` URL arrives fully formed.
+    ///
+    /// Every request that carries the API credential is built here, so this is where the
+    /// rule is enforced: the URL must have the API base URL's scheme, host and port.
     private func buildRequest<Body: Encodable>(
         url: URL,
         method: String,
         body: Body?
     ) async throws -> URLRequest {
+        let apiOrigin = try requiredAPIOrigin()
+        guard URLOrigin(url) == apiOrigin else {
+            let target = URLOrigin(url)?.description ?? "a URL with no usable host"
+            logger.error("Refused an authenticated request to \(target); the API origin is \(apiOrigin)")
+            throw ASCError.invalidConfiguration(
+                reason: "Refused to send an authenticated request to \(target): App Store Connect credentials "
+                    + "are sent only to \(apiOrigin). A response (for example its links.next) named another host, "
+                    + "so that request was not made."
+            )
+        }
+
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue(Self.acceptedMediaType(forPath: url.path), forHTTPHeaderField: "Accept")
@@ -379,9 +410,16 @@ public actor AppStoreConnectClient {
     }
 
     /// Decodes a 2xx body, naming the request and the target type when it does not fit.
+    ///
+    /// A decoded value that names download URLs (``DownloadURLSource``) has their hosts
+    /// recorded in ``namedDownloadHosts``, so a later download from them is allowed.
     private func decode<T: Decodable>(_ data: Data, for request: URLRequest) throws -> T {
         do {
-            return try decoder.decode(T.self, from: data)
+            let value = try decoder.decode(T.self, from: data)
+            if let source = value as? any DownloadURLSource {
+                recordDownloadHosts(source.downloadURLs)
+            }
+            return value
         } catch let decodingError as DecodingError {
             // A raw `DecodingError` names a coding path and nothing else; an agent (or a
             // human) needs to know *which* response failed to decode to act on it.
@@ -393,15 +431,26 @@ public actor AppStoreConnectClient {
         }
     }
 
+    /// The API base URL's origin, or the error every request reports when it has none.
+    private func requiredAPIOrigin() throws -> URLOrigin {
+        guard let apiOrigin else {
+            throw ASCError.invalidConfiguration(reason: "The API base URL has no host: \(serverURL?.absoluteString ?? "")")
+        }
+        return apiOrigin
+    }
+
     /// Sends a request, retrying transient failures, and returns the raw 2xx body.
     ///
-    /// The request goes through `URLSession.cancellationSafeData(for:)`, so cancelling the
-    /// calling task cannot deadlock on swift-corelibs-foundation. A cancelled request throws
-    /// `URLError(.cancelled)` and is not retried.
+    /// The request goes through `URLSession.cancellationSafeData(for:redirectGuard:)`, so
+    /// cancelling the calling task cannot deadlock on swift-corelibs-foundation. A cancelled
+    /// request throws `URLError(.cancelled)` and is not retried. A redirect is followed only
+    /// within the API origin; any other redirect is not followed and is thrown as its `3xx`.
     ///
     /// - Throws: ``ASCError/apiError(statusCode:body:)`` on a non-2xx response that the
     ///   retry policy did not (or could no longer) retry.
     private func performData(_ request: URLRequest) async throws -> (data: Data, statusCode: Int) {
+        let apiOrigin = try requiredAPIOrigin()
+        let redirectGuard = RedirectGuard(.sameOrigin(apiOrigin))
         var attempt = 1
         while true {
             await rateLimiter.throttleIfNeeded()
@@ -411,7 +460,7 @@ public actor AppStoreConnectClient {
             let data: Data
             let response: URLResponse
             do {
-                (data, response) = try await session.cancellationSafeData(for: request)
+                (data, response) = try await session.cancellationSafeData(for: request, redirectGuard: redirectGuard)
             } catch let error as URLError where error.code == .cancelled {
                 // A cancelled request is the caller giving up, not a transient failure:
                 // it surfaces unchanged and is never retried.
@@ -452,6 +501,20 @@ public actor AppStoreConnectClient {
                 try await Task.sleep(for: wait)
                 attempt += 1
                 continue
+            }
+
+            if (300..<400).contains(httpResponse.statusCode),
+                let location = httpResponse.value(forHTTPHeaderField: "Location"),
+                case let target = URL(string: location, relativeTo: request.url).flatMap({ URLOrigin($0.absoluteURL) }),
+                target != apiOrigin
+            {
+                logger.error("ASC API \(httpResponse.statusCode) redirect off \(apiOrigin) was not followed")
+                throw ASCError.apiError(
+                    statusCode: httpResponse.statusCode,
+                    body: "The API redirected \(method) \(request.url?.path ?? "") to "
+                        + "\(target?.description ?? "an unusable location"), which is not \(apiOrigin); "
+                        + "the redirect was not followed, so the credential stayed on the API host."
+                )
             }
 
             let body = String(decoding: data, as: UTF8.self)

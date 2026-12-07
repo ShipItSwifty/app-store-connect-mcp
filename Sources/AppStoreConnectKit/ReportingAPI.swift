@@ -292,12 +292,15 @@ extension AppStoreConnectClient {
 
     /// Downloads a report segment and inflates it into a table.
     ///
-    /// Segment URLs are signed and short-lived, so fetch them right before use.
+    /// Segment URLs are signed and short-lived, so fetch them right before use. The URL
+    /// must come from ``analyticsReportSegments(instanceID:limit:)`` on this client: the
+    /// download rules of ``downloadArtifact(from:)`` apply, and a body over 256 MiB is
+    /// refused rather than parsed.
     public func downloadAnalyticsSegment(
         url: String,
         maxRows: Int = 200
     ) async throws -> ReportTable {
-        let data = try await downloadArtifact(from: url)
+        let data = try await download(from: url, maxBytes: parsedDownloadLimit)
         let text = Gzip.looksLikeGzip(data) ? try Gzip.decompressText(data) : String(decoding: data, as: UTF8.self)
         return ReportTable(text: text, separator: ",", maxRows: maxRows)
     }

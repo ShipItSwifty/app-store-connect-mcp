@@ -253,18 +253,31 @@ enum CITools {
                 Parse raw CI log text (or a downloaded text artifact) into structured findings: \
                 compiler errors/warnings, linker errors, code-signing errors, fatal errors, and \
                 test failures, each with file/line when present. Provide either 'text' or \
-                'download_url' (a signed URL from asc_ci_get_artifacts / asc_ci_failure_report).
+                'download_url'. Only an https URL that asc_ci_get_artifacts or asc_ci_failure_report \
+                returned in this session is downloaded; any other URL is refused unfetched.
                 """,
             arguments: [
                 .string("text", "Raw log text to analyze."),
-                .string("download_url", "Signed artifact URL to download and analyze as text."),
+                .string(
+                    "download_url",
+                    "Signed https artifact URL returned by asc_ci_get_artifacts or asc_ci_failure_report in this session."
+                ),
             ]
         ) { args, makeClient in
             if let text = try args.string("text") {
                 return try json(CILogParser().parse(text))
             }
             let downloadURL = try args.require("download_url")
-            return try json(await makeClient().analyzeArtifactLog(from: downloadURL))
+            let client = try makeClient()
+            do {
+                return try json(await client.analyzeArtifactLog(from: downloadURL))
+            } catch ASCError.invalidConfiguration(let reason) {
+                throw ASCError.invalidConfiguration(
+                    reason: reason
+                        + " Call asc_ci_get_artifacts or asc_ci_failure_report for the build first, "
+                        + "then pass a download URL it returns."
+                )
+            }
         },
 
         ToolSpec(

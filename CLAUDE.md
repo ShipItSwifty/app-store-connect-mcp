@@ -104,6 +104,13 @@ coverage climbs, don't lower it without a reason.
   cancelled as it completes; an `onCancel` never calls `task.cancel()` directly. A caller's
   session there needs a serial delegate queue: a concurrent one lets Foundation complete a
   task twice and trap, which the helper cannot prevent (the `session` docs say so).
+- **The token goes only to the API origin; downloads only to hosts a response named.**
+  `buildRequest(url:…)` refuses a URL off the base URL's scheme, host and port (a foreign
+  `links.next` throws), and each request's `RedirectGuard` stops a redirect off that origin:
+  swift-corelibs-foundation copies `Authorization` onto a redirect to any host. Downloads go
+  through `download(from:maxBytes:)`: `https` only, to a host `decode` recorded from a
+  `DownloadURLSource` (artifact `downloadUrl`, segment `url`). A test that downloads names its
+  host with a mocked list response first (`artifactsNaming`).
 
 ## Layout
 

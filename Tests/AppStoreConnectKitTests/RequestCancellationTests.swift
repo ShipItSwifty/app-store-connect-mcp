@@ -456,7 +456,11 @@ struct RequestCancellationTests {
     @Test("A cancelled client request fails with URLError.cancelled and is not retried", arguments: ["get", "download"])
     func clientCancelledInFlight(kind: String) async throws {
         let requests = RequestCounter()
-        let session = makeMockSession { _ in
+        let session = makeMockSession { request in
+            // The artifact list names the download host; only the request under test stalls.
+            if request.url?.path.hasSuffix("/artifacts") == true {
+                return artifactsNaming("https://artifacts.example.test/build.log")
+            }
             requests.record()
             return .stall
         }
@@ -469,6 +473,7 @@ struct RequestCancellationTests {
             if kind == "get" {
                 return try await client.getRaw("/v1/apps")
             }
+            _ = try await client.ciArtifacts(buildActionID: "act-1")
             return try await client.downloadArtifact(from: "https://artifacts.example.test/build.log")
         }
         try await requests.waitForFirst()

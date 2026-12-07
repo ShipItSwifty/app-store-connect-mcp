@@ -3,22 +3,33 @@ import Testing
 
 @testable import AppStoreConnectKit
 
+/// An artifact list naming `url`, which is how a download host becomes allowed.
+func artifactsNaming(_ url: String) -> MockHTTPResponse {
+    .json(["data": [["id": "ar-1", "attributes": ["fileType": "LOG", "fileName": "x.log", "downloadUrl": url]]]])
+}
+
 @Suite("CI artifact download + log analysis", .serialized)
 struct CIArtifactDownloadTests {
     @Test("downloadArtifact returns bytes on a 2xx response")
     func downloadsBytes() async throws {
         let client = makeClient(responses: [
-            .response(statusCode: 200, headers: [:], body: Data("hello logs".utf8))
+            artifactsNaming("https://downloads.example.test/logs.txt"),
+            .response(statusCode: 200, headers: [:], body: Data("hello logs".utf8)),
         ])
-        let data = try await client.downloadArtifact(from: "https://dl.example/logs.txt")
+        _ = try await client.ciArtifacts(buildActionID: "act-1")
+        let data = try await client.downloadArtifact(from: "https://downloads.example.test/logs.txt")
         #expect(String(decoding: data, as: UTF8.self) == "hello logs")
     }
 
     @Test("downloadArtifact maps a non-2xx to ASCError.apiError")
-    func downloadFailureStatus() async {
-        let client = makeClient(responses: [.response(statusCode: 403, headers: [:], body: Data())])
+    func downloadFailureStatus() async throws {
+        let client = makeClient(responses: [
+            artifactsNaming("https://downloads.example.test/expired"),
+            .response(statusCode: 403, headers: [:], body: Data()),
+        ])
+        _ = try await client.ciArtifacts(buildActionID: "act-1")
         await #expect(throws: ASCError.self) {
-            _ = try await client.downloadArtifact(from: "https://dl.example/expired")
+            _ = try await client.downloadArtifact(from: "https://downloads.example.test/expired")
         }
     }
 
@@ -34,20 +45,24 @@ struct CIArtifactDownloadTests {
     func analyzeArtifactLog() async throws {
         let log = "Sources/App/Foo.swift:10:5: error: cannot find 'bar' in scope\n** BUILD FAILED **"
         let client = makeClient(responses: [
-            .response(statusCode: 200, headers: [:], body: Data(log.utf8))
+            artifactsNaming("https://downloads.example.test/xcodebuild.log"),
+            .response(statusCode: 200, headers: [:], body: Data(log.utf8)),
         ])
-        let analysis = try await client.analyzeArtifactLog(from: "https://dl.example/xcodebuild.log")
+        _ = try await client.ciArtifacts(buildActionID: "act-1")
+        let analysis = try await client.analyzeArtifactLog(from: "https://downloads.example.test/xcodebuild.log")
         #expect(analysis.findings.first?.kind == .compileError)
         #expect(analysis.findings.first?.line == 10)
     }
 
     @Test("analyzeArtifactLog throws for non-UTF-8 (binary) artifacts")
-    func analyzeRejectsBinary() async {
+    func analyzeRejectsBinary() async throws {
         let client = makeClient(responses: [
-            .response(statusCode: 200, headers: [:], body: Data([0xFF, 0xFE, 0x00, 0x01]))
+            artifactsNaming("https://downloads.example.test/bundle.zip"),
+            .response(statusCode: 200, headers: [:], body: Data([0xFF, 0xFE, 0x00, 0x01])),
         ])
+        _ = try await client.ciArtifacts(buildActionID: "act-1")
         await #expect(throws: ASCError.self) {
-            _ = try await client.analyzeArtifactLog(from: "https://dl.example/bundle.zip")
+            _ = try await client.analyzeArtifactLog(from: "https://downloads.example.test/bundle.zip")
         }
     }
 
@@ -81,9 +96,13 @@ struct CIArtifactDownloadTests {
             "scripts/ci_post_xcodebuild.sh.log": "+ ./upload.sh\nfatal error: signing identity not found\n",
             "products/App.ipa.bin": "binary-should-be-skipped",
         ])
-        let client = makeClient(responses: [.response(statusCode: 200, headers: [:], body: zip)])
+        let client = makeClient(responses: [
+            artifactsNaming("https://downloads.example.test/all-logs.zip"),
+            .response(statusCode: 200, headers: [:], body: zip),
+        ])
+        _ = try await client.ciArtifacts(buildActionID: "act-1")
 
-        let analysis = try await client.analyzeArtifactLog(from: "https://dl.example/all-logs.zip")
+        let analysis = try await client.analyzeArtifactLog(from: "https://downloads.example.test/all-logs.zip")
         let kinds = Set(analysis.findings.map(\.kind))
         #expect(kinds.contains(.compileError))
         #expect(analysis.findings.contains { $0.message.contains("signing identity not found") })

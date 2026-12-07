@@ -24,7 +24,9 @@ testers, or reports.
   names, email addresses, and comments); crash and performance diagnostics; customer reviews;
   and sales and analytics reports.
 - **Artifact downloads.** Some tools fetch signed download URLs that Apple returns, such as
-  Xcode Cloud logs, to analyze their text. Those URLs are not included in summaries.
+  Xcode Cloud logs, to analyze their text. The server downloads only over `https`, only from
+  hosts that App Store Connect responses named earlier in the same session, and never sends
+  your API credentials with a download. Those URLs are not included in summaries.
 - **Writes.** Write tools are off unless you enable them. When enabled, they can start builds,
   change release metadata, submit a version for review, and request analytics reports.
 - **Storage.** The server creates no database and does not persist App Store Connect data or

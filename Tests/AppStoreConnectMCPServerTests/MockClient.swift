@@ -35,20 +35,20 @@ final class MCPMockURLProtocol: URLProtocol {
         requests = []
     }
 
-    nonisolated(unsafe) private static var requests: [(url: String, accept: String?)] = []
+    nonisolated(unsafe) private static var requests: [(url: String, accept: String?, authorization: String?)] = []
 
     /// Every request served since the last `setResponses`, as its full URL and its
-    /// `Accept` header, in arrival order.
-    static func observedRequests() -> [(url: String, accept: String?)] {
+    /// `Accept` and `Authorization` headers, in arrival order.
+    static func observedRequests() -> [(url: String, accept: String?, authorization: String?)] {
         lock.lock()
         defer { lock.unlock() }
         return requests
     }
 
-    private static func record(url: String, accept: String?) {
+    private static func record(url: String, accept: String?, authorization: String?) {
         lock.lock()
         defer { lock.unlock() }
-        requests.append((url, accept))
+        requests.append((url, accept, authorization))
     }
 
     private static func next(for url: URL?) -> Canned {
@@ -92,7 +92,11 @@ final class MCPMockURLProtocol: URLProtocol {
     override func startLoading() {
         Self.record(body: request.bodyData)
         let accept = request.value(forHTTPHeaderField: "Accept")
-        Self.record(url: request.url?.absoluteString ?? "", accept: accept)
+        Self.record(
+            url: request.url?.absoluteString ?? "",
+            accept: accept,
+            authorization: request.value(forHTTPHeaderField: "Authorization")
+        )
         var canned = Self.next(for: request.url)
         if let required = canned.requiredAccept, accept != required {
             canned = MCPMockURLProtocol.Canned(statusCode: 406, body: Data(notAcceptableBody.utf8))
