@@ -24,9 +24,10 @@ testers, or reports.
   names, email addresses, and comments); crash and performance diagnostics; customer reviews;
   in-app purchases and subscriptions; and sales, finance, and analytics reports.
 - **Artifact downloads.** Some tools fetch signed download URLs that Apple returns, such as
-  Xcode Cloud logs, to analyze their text. The server downloads only over `https`, only from
-  hosts that App Store Connect responses named earlier in the same session, and never sends
-  your API credentials with a download. Those URLs are not included in summaries.
+  Xcode Cloud logs, to analyze their text. A download starts only at an `https` URL exactly as
+  an App Store Connect response returned it earlier in the life of the server process, is
+  redirected only to another `https` host name, and never carries your API credentials. Those
+  URLs are not included in summaries.
 - **Writes.** Write tools are off unless you enable them. When enabled, they can start builds,
   change release metadata, submit a version for review, request analytics reports, reply
   publicly to customer reviews, add builds to TestFlight groups, and invite TestFlight testers

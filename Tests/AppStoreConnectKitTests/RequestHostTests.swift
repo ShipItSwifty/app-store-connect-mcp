@@ -48,14 +48,15 @@ struct RequestHostTests {
     // MARK: - Authenticated requests
 
     @Test(
-        "A links.next on another origin is not followed, so the token never reaches it",
+        "A links.next on another origin is not followed, and the refusal says what differed",
         arguments: [
-            "https://downloads.example.test/v1/ciProducts?cursor=2",
-            "http://api.example.test/v1/ciProducts?cursor=2",
-            "https://api.example.test:8443/v1/ciProducts?cursor=2",
+            ("https://downloads.example.test/v1/ciProducts?cursor=2", "host downloads.example.test (expected api.example.test)"),
+            ("//downloads.example.test/v1/ciProducts?cursor=2", "host downloads.example.test (expected api.example.test)"),
+            ("http://api.example.test/v1/ciProducts?cursor=2", "scheme http (expected https)"),
+            ("https://api.example.test:8443/v1/ciProducts?cursor=2", "port 8443 (expected 443)"),
         ]
     )
-    func crossOriginNextIsRefused(next: String) async throws {
+    func crossOriginNextIsRefused(next: String, difference: String) async throws {
         let seen = LockedBox<[SeenRequest]>([])
         let client = client(seen: seen) { request in
             request.url?.query?.contains("cursor=2") == true
@@ -71,6 +72,7 @@ struct RequestHostTests {
             return
         }
         #expect(reason.contains("https://api.example.test"))
+        #expect(reason.contains(difference), "\(reason)")
         #expect(seen.value.count == 1)
         #expect(seen.value.allSatisfy { $0.url.hasPrefix("https://api.example.test/v1/ciProducts?") })
     }
@@ -88,6 +90,37 @@ struct RequestHostTests {
         let products: ASCListResponse<CIProduct> = try await client.getAll("/v1/ciProducts", limit: 100)
         #expect(products.data.map(\.id) == ["a", "b", "c"])
         #expect(seen.value.count == 2)
+        #expect(seen.value.allSatisfy { $0.authorization == "Bearer test-token" })
+    }
+
+    @Test("A relative links.next resolves against the API base URL and is followed")
+    func relativeNextIsFollowed() async throws {
+        let seen = LockedBox<[SeenRequest]>([])
+        let client = client(seen: seen) { request in
+            request.url?.query?.contains("cursor=2") == true
+                ? page(ids: ["c"], next: nil)
+                : page(ids: ["a", "b"], next: "/v1/ciProducts?cursor=2")
+        }
+
+        let products: ASCListResponse<CIProduct> = try await client.getAll("/v1/ciProducts", limit: 100)
+        #expect(products.data.map(\.id) == ["a", "b", "c"])
+        #expect(seen.value.last?.url == "https://api.example.test/v1/ciProducts?cursor=2")
+    }
+
+    @Test("Behind a proxy, a links.next on App Store Connect's own origin is re-anchored on the proxy")
+    func passThroughProxyNextIsReanchored() async throws {
+        let seen = LockedBox<[SeenRequest]>([])
+        let proxy = URL(string: "https://proxy.example.test/asc/")
+        let client = client(seen: seen, serverURL: proxy) { request in
+            request.url?.query?.contains("cursor=2") == true
+                ? page(ids: ["c"], next: nil)
+                : page(ids: ["a", "b"], next: "https://api.appstoreconnect.apple.com/v1/ciProducts?cursor=2&limit=2")
+        }
+
+        let products: ASCListResponse<CIProduct> = try await client.getAll("/v1/ciProducts", limit: 100)
+        #expect(products.data.map(\.id) == ["a", "b", "c"])
+        #expect(seen.value.last?.url == "https://proxy.example.test/asc/v1/ciProducts?cursor=2&limit=2")
+        #expect(seen.value.allSatisfy { $0.url.hasPrefix("https://proxy.example.test/asc/") })
         #expect(seen.value.allSatisfy { $0.authorization == "Bearer test-token" })
     }
 
@@ -128,8 +161,8 @@ struct RequestHostTests {
 
     // MARK: - Downloads
 
-    @Test("A download from a host no response named is refused without a request")
-    func unnamedDownloadHostIsRefused() async {
+    @Test("A download from a URL no response returned is refused without a request")
+    func unreturnedDownloadURLIsRefused() async {
         let seen = LockedBox<[SeenRequest]>([])
         let client = client(seen: seen) { _ in .response(statusCode: 200, headers: [:], body: Data("log".utf8)) }
 
@@ -141,11 +174,82 @@ struct RequestHostTests {
             return
         }
         #expect(reason.contains("downloads.example.test"))
+        #expect(reason.contains("exactly as a response returned it"))
         #expect(seen.value.isEmpty)
     }
 
-    @Test("A download from a host an artifact list named is fetched without an Authorization header")
-    func namedDownloadHostIsFetchedWithoutCredential() async throws {
+    @Test(
+        "A download URL that differs from the returned one in any part is refused without a request",
+        arguments: [
+            "https://downloads.example.test/logs/other.log?sig=abc",
+            "https://downloads.example.test/logs/xcodebuild.log",
+            "https://downloads.example.test/logs/xcodebuild.log?sig=abc&extra=1",
+            "https://downloads.example.test/logs/xcodebuild.log?sig=abc#part",
+            "https://downloads.example.test:8443/logs/xcodebuild.log?sig=abc",
+            "https://DOWNLOADS.example.test/logs/xcodebuild.log?sig=abc",
+        ]
+    )
+    func differentURLOnReturnedHostIsRefused(url: String) async throws {
+        let seen = LockedBox<[SeenRequest]>([])
+        let client = client(seen: seen) { request in
+            request.url?.host == "api.example.test"
+                ? artifactsNaming("https://downloads.example.test/logs/xcodebuild.log?sig=abc")
+                : .response(statusCode: 200, headers: [:], body: Data("log".utf8))
+        }
+
+        _ = try await client.ciArtifacts(buildActionID: "act-1")
+        await #expect(throws: ASCError.self) {
+            _ = try await client.downloadArtifact(from: url)
+        }
+        #expect(seen.value.count == 1, "only the artifact list was requested")
+    }
+
+    @Test("A returned URL with surrounding whitespace is downloaded exactly as returned")
+    func returnedURLWithWhitespaceIsFetched() async throws {
+        let seen = LockedBox<[SeenRequest]>([])
+        let returned = "https://downloads.example.test/logs/xcodebuild.log?sig=abc%2Bdef"
+        let client = client(seen: seen) { request in
+            request.url?.host == "api.example.test"
+                ? artifactsNaming(returned)
+                : .response(statusCode: 200, headers: [:], body: Data("log".utf8))
+        }
+
+        _ = try await client.ciArtifacts(buildActionID: "act-1")
+        _ = try await client.downloadArtifact(from: " \(returned)\n")
+        #expect(seen.value.last?.url == returned)
+    }
+
+    @Test("The returned URLs are bounded, and the oldest is evicted first")
+    func returnedURLsAreBounded() async throws {
+        let seen = LockedBox<[SeenRequest]>([])
+        let client = client(seen: seen) { _ in .response(statusCode: 200, headers: [:], body: Data("log".utf8)) }
+        let capacity = AppStoreConnectClient.returnedDownloadURLCapacity
+        let urls = (0...capacity).map { "https://downloads.example.test/logs/\($0).log" }
+
+        await client.recordDownloadURLs(urls)
+        #expect(await client.returnedDownloadURLs.count == capacity)
+        await #expect(throws: ASCError.self) {
+            _ = try await client.downloadArtifact(from: urls[0])
+        }
+        _ = try await client.downloadArtifact(from: urls[capacity])
+        #expect(seen.value.map(\.url) == [urls[capacity]])
+    }
+
+    @Test("A recent set keeps the newest members and refreshes one inserted again")
+    func recentStringsEvictOldest() {
+        var set = RecentStrings(capacity: 2)
+        set.insert("a")
+        set.insert("b")
+        set.insert("a")
+        set.insert("c")
+        #expect(set.contains("a"))
+        #expect(set.contains("c"))
+        #expect(!set.contains("b"))
+        #expect(set.count == 2)
+    }
+
+    @Test("A download from a URL an artifact list returned is fetched without an Authorization header")
+    func returnedDownloadURLIsFetchedWithoutCredential() async throws {
         let seen = LockedBox<[SeenRequest]>([])
         let client = client(seen: seen) { request in
             request.url?.host == "api.example.test"
@@ -165,7 +269,7 @@ struct RequestHostTests {
     }
 
     @Test(
-        "A download URL that is not plain https to a named host is refused without a request",
+        "A download URL that is not plain https, or not returned, is refused without a request",
         arguments: [
             "http://downloads.example.test/logs/xcodebuild.log",
             "https://user:secret@downloads.example.test/logs/xcodebuild.log",
@@ -176,8 +280,8 @@ struct RequestHostTests {
     func nonHTTPSDownloadIsRefused(url: String) async throws {
         let seen = LockedBox<[SeenRequest]>([])
         let client = client(seen: seen) { request in
-            // The response names one https host and one plain http host; only the first
-            // becomes a download host.
+            // The response returns one https URL and one plain http URL; neither the http
+            // URL nor any URL on its host can be downloaded.
             request.url?.host == "api.example.test"
                 ? .json([
                     "data": [
@@ -195,7 +299,7 @@ struct RequestHostTests {
         #expect(seen.value.count == 1, "only the artifact list was requested")
     }
 
-    @Test("An analytics segment list names its download host")
+    @Test("An analytics segment list returns a URL that can then be downloaded")
     func segmentListNamesHost() async throws {
         let seen = LockedBox<[SeenRequest]>([])
         let client = client(seen: seen) { request in
@@ -230,6 +334,55 @@ struct RequestHostTests {
         #expect(String(decoding: data, as: UTF8.self) == "from the cdn")
         #expect(seen.value.last?.url == "https://cdn.example.test/signed/xcodebuild.log")
         #expect(seen.value.dropFirst().allSatisfy { $0.authorization == nil })
+    }
+
+    @Test(
+        "A download redirected to an IP address literal or localhost is not followed",
+        arguments: [
+            "https://127.0.0.1/signed/xcodebuild.log",
+            "https://10.0.0.1:8443/signed/xcodebuild.log",
+            "https://[::1]/signed/xcodebuild.log",
+            "https://2130706433/signed/xcodebuild.log",
+            "https://0x7f.1/signed/xcodebuild.log",
+            "https://localhost/signed/xcodebuild.log",
+            "https://localhost./signed/xcodebuild.log",
+            "https://cdn.localhost/signed/xcodebuild.log",
+        ]
+    )
+    func downloadRedirectToAddressIsRefused(location: String) async throws {
+        let seen = LockedBox<[SeenRequest]>([])
+        let client = client(seen: seen) { request in
+            switch request.url?.host {
+            case "api.example.test": artifactsNaming("https://downloads.example.test/logs/xcodebuild.log")
+            case "downloads.example.test": .redirect(statusCode: 302, location: location)
+            default: .response(statusCode: 200, headers: [:], body: Data("from a local address".utf8))
+            }
+        }
+
+        _ = try await client.ciArtifacts(buildActionID: "act-1")
+        let error = await #expect(throws: ASCError.self) {
+            _ = try await client.downloadArtifact(from: "https://downloads.example.test/logs/xcodebuild.log")
+        }
+        guard case .apiError(let statusCode, _)? = error else {
+            Issue.record("expected apiError, got \(String(describing: error))")
+            return
+        }
+        #expect(statusCode == 302)
+        #expect(seen.value.count == 2, "the redirect target was never requested")
+    }
+
+    @Test("Host names are told apart from address literals and loopback names")
+    func addressOrLocalHosts() throws {
+        func isAddressOrLocal(_ url: String) throws -> Bool {
+            let parsed = try #require(URL(string: url))
+            return try #require(URLOrigin(parsed)).hostIsAddressOrLocal
+        }
+        for url in ["https://127.0.0.1", "https://[::1]", "https://[fe80::1]", "https://127.1", "https://0x7f000001", "https://localhost"] {
+            #expect(try isAddressOrLocal(url), "\(url)")
+        }
+        for url in ["https://downloads.example.test", "https://cdn1.example.test", "https://1.example.test", "https://x0.example"] {
+            #expect(try !isAddressOrLocal(url), "\(url)")
+        }
     }
 
     @Test("A download redirected to plain http is not followed")

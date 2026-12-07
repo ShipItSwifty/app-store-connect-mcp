@@ -11,14 +11,15 @@ import FoundationNetworking
 // Apple's asset host — they take no `Authorization` header (and reject one). These
 // helpers fetch the bytes and, for text-decodable artifacts, run `CILogParser`.
 //
-// A download goes only to an `https` host that an App Store Connect response decoded by
-// the same client has named (`namedDownloadHosts`), so a URL from anywhere else, such as
-// one an agent was talked into passing, is refused before any request is sent.
+// A download starts only at an `https` URL that an App Store Connect response decoded by
+// the same client returned, exactly as returned (`returnedDownloadURLs`), so a URL from
+// anywhere else, such as one an agent was talked into passing, is refused before any
+// request is sent.
 
 /// A decoded App Store Connect response value that names URLs the client may download.
 ///
-/// ``AppStoreConnectClient`` records the host of each URL when it decodes such a value,
-/// which is what lets ``AppStoreConnectClient/downloadArtifact(from:)`` fetch from it.
+/// ``AppStoreConnectClient`` records each URL when it decodes such a value, which is what
+/// lets ``AppStoreConnectClient/downloadArtifact(from:)`` start a download there.
 protocol DownloadURLSource {
     /// The download URLs this value names.
     var downloadURLs: [String] { get }
@@ -43,11 +44,19 @@ extension ASCResponse: DownloadURLSource where T: DownloadURLSource {
 extension AppStoreConnectClient {
     /// The default for ``parsedDownloadLimit``: 256 MiB, the most ``ZipArchive`` inflates
     /// from one log bundle. Text inflates to more bytes than a ZIP stores, so a log bundle
-    /// larger than this would run into that cap anyway.
+    /// larger than this would run into that cap anyway. The limit bounds what is parsed;
+    /// `URLSession` has already buffered the whole body when it is checked.
     static let defaultParsedDownloadLimit = 256 * 1024 * 1024
 
-    /// The redirect rule for downloads: a signed URL may redirect, but only to `https`.
-    private static let downloadRedirectGuard = RedirectGuard(.httpsOnly)
+    /// The most download URLs ``returnedDownloadURLs`` keeps: 1,000. That is five full
+    /// 200-item artifact pages, more than one investigation lists, and at most about a
+    /// megabyte of URLs. Signed URLs are short-lived, so the oldest one evicted beyond it
+    /// has normally expired anyway; listing the artifacts again records it afresh.
+    static let returnedDownloadURLCapacity = 1_000
+
+    /// The redirect rule for downloads: a signed URL may redirect, but only to an `https`
+    /// host name.
+    private static let downloadRedirectGuard = RedirectGuard(.httpsHostName)
 
     /// Changes ``parsedDownloadLimit``, so the limit can be exercised without hundreds of
     /// megabytes of test data.
@@ -55,24 +64,34 @@ extension AppStoreConnectClient {
         parsedDownloadLimit = bytes
     }
 
-    /// Records the `https` hosts among `urls` as named download locations.
-    func recordDownloadHosts(_ urls: [String]) {
-        for string in urls {
-            guard let url = URL(string: string), let origin = URLOrigin(url), origin.scheme == "https" else { continue }
-            namedDownloadHosts.insert(origin.host)
+    /// Records `urls`, exactly as returned apart from surrounding whitespace, as URLs a
+    /// download may start at.
+    func recordDownloadURLs(_ urls: [String]) {
+        for url in urls {
+            let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            returnedDownloadURLs.insert(trimmed)
         }
     }
 
     /// Downloads the raw bytes of a CI artifact from its signed `downloadUrl`.
     ///
-    /// The URL must use `https` and carry no user name or password, and its host must have
-    /// been named by an App Store Connect response that this client decoded: an artifact
-    /// `downloadUrl` from ``ciArtifacts(buildActionID:limit:)`` or
-    /// ``ciFailureReport(buildRunID:workflowName:)``, or an analytics segment `url` from
-    /// ``analyticsReportSegments(instanceID:limit:)``. Any other URL is refused before a
-    /// request is sent; list the artifacts with this client first and pass a URL from that
-    /// response. The request never carries the API credential, and a redirect is followed
-    /// only to `https`.
+    /// The download starts only at a URL that an App Store Connect response decoded by this
+    /// same client returned, passed exactly as returned (surrounding whitespace is ignored):
+    /// an artifact `downloadUrl` from ``ciArtifacts(buildActionID:limit:)``,
+    /// ``ciFailureReport(buildRunID:workflowName:)`` and the reports built on it, or an
+    /// analytics segment `url` from ``analyticsReportSegments(instanceID:limit:)``. The
+    /// client keeps the most recent 1,000 such URLs. The URL must also use `https` and carry
+    /// no user name or password. Any other URL is refused before a request is sent. The
+    /// request never carries the API credential, and a redirect is followed only to another
+    /// `https` host name, never to an IP address literal or `localhost`.
+    ///
+    /// URLs are recorded only from the typed responses above. A URL read from
+    /// ``getRaw(_:query:)`` or decoded into your own model types is not recorded, so it
+    /// cannot be downloaded through this client; use `URLSession` directly for it.
+    ///
+    /// The body is not size-capped here, since build products can be large; the methods that
+    /// parse a download in memory refuse one over 256 MiB.
     ///
     /// - Parameter urlString: The `downloadUrl` from a ``CIArtifact``.
     /// - Returns: The artifact's bytes.
@@ -83,13 +102,13 @@ extension AppStoreConnectClient {
         try await download(from: urlString, maxBytes: nil)
     }
 
-    /// Downloads from a URL a response named, refusing a body over `maxBytes`.
+    /// Downloads from a URL a response returned, refusing a body over `maxBytes`.
     ///
     /// Every download this client makes goes through here, so this is where the download
-    /// rules are enforced: `https` only, no credentials, a host named by a response, and a
-    /// redirect only to `https`.
+    /// rules are enforced: `https` only, no credentials, a URL a response returned, and a
+    /// redirect only to an `https` host name.
     func download(from urlString: String, maxBytes: Int?) async throws -> Data {
-        let url = try namedDownloadURL(urlString)
+        let url = try returnedDownloadURL(urlString)
 
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
@@ -107,8 +126,8 @@ extension AppStoreConnectClient {
             throw ASCError.apiError(
                 statusCode: http.statusCode,
                 body: redirected
-                    ? "Artifact download of \(url.lastPathComponent) redirected to a URL that is not https; "
-                        + "the redirect was not followed"
+                    ? "Artifact download of \(url.lastPathComponent) redirected to a URL that is not an https "
+                        + "host name; the redirect was not followed"
                     : "Artifact download failed (\(http.statusCode)) for \(url.lastPathComponent)"
             )
         }
@@ -124,8 +143,9 @@ extension AppStoreConnectClient {
 
     /// Parses `urlString` and checks it against the download rules, throwing the reason a
     /// URL is refused.
-    private func namedDownloadURL(_ urlString: String) throws -> URL {
-        guard let url = URL(string: urlString), let origin = URLOrigin(url) else {
+    private func returnedDownloadURL(_ urlString: String) throws -> URL {
+        let candidate = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: candidate), let origin = URLOrigin(url) else {
             throw ASCError.invalidConfiguration(reason: "Invalid artifact download URL: \(urlString)")
         }
         guard origin.scheme == "https" else {
@@ -138,12 +158,12 @@ extension AppStoreConnectClient {
                 reason: "Refused to download from \(origin): a download URL may not carry a user name or password."
             )
         }
-        guard namedDownloadHosts.contains(origin.host) else {
-            Self.logAnalyzerLogger.error("Refused a download from \(origin.host), which no response named")
+        guard returnedDownloadURLs.contains(candidate) else {
+            Self.logAnalyzerLogger.error("Refused a download from \(origin.host): no response returned that URL")
             throw ASCError.invalidConfiguration(
-                reason: "Refused to download from \(origin.host): no App Store Connect response in this session "
-                    + "has named that host as a download location. List the build's artifacts first and pass "
-                    + "a download URL from that response."
+                reason: "Refused to download from \(origin)\(url.path): no App Store Connect response that this "
+                    + "client decoded returned that URL. A download URL must be passed exactly as a response "
+                    + "returned it."
             )
         }
         return url
@@ -158,6 +178,7 @@ extension AppStoreConnectClient {
     ///
     /// The URL must pass the same rules as ``downloadArtifact(from:)``, and a body over
     /// 256 MiB is refused with ``ASCError/apiError(statusCode:body:)`` rather than parsed.
+    /// The limit bounds what is parsed, not the memory used while the body arrives.
     ///
     /// - Parameters:
     ///   - urlString: The artifact `downloadUrl`.

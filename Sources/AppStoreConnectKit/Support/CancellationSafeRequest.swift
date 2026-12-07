@@ -184,7 +184,8 @@ extension URLSession {
     /// - Parameters:
     ///   - request: The request to send.
     ///   - redirectGuard: Decides which redirects are followed, as the task's own delegate on
-    ///     both platforms. `nil` leaves redirects to the session.
+    ///     both platforms (wrapped per request in a `CancellableRedirectGate` on
+    ///     swift-corelibs-foundation). `nil` leaves redirects to the session.
     /// - Returns: The response body and the response.
     func cancellationSafeData(
         for request: URLRequest,
@@ -193,15 +194,94 @@ extension URLSession {
         #if canImport(FoundationNetworking)
         try await CancellationSafeRequest.run { completion in
             let task = dataTask(with: request, completionHandler: completion)
+            guard let redirectGuard else {
+                return GatedRequestTask(task: task, gate: nil)
+            }
             // swift-corelibs-foundation asks the task's delegate about a redirect even for a
             // task with a completion handler; it must be set before the task is resumed.
-            if let redirectGuard {
-                task.delegate = redirectGuard
-            }
-            return task
+            let gate = CancellableRedirectGate(redirectGuard)
+            task.delegate = gate
+            return GatedRequestTask(task: task, gate: gate)
         }
         #else
         try await data(for: request, delegate: redirectGuard)
         #endif
     }
 }
+
+#if canImport(FoundationNetworking)
+/// One request's redirect delegate on swift-corelibs-foundation: it answers a redirect
+/// through its ``RedirectGuard`` only while the request has not been cancelled.
+///
+/// swift-corelibs-foundation asks about a redirect on the session's delegate queue and traps
+/// ("Received callback for HTTP redirection, but we're not waiting for it") when the answer
+/// arrives after `cancel()` has already failed the transfer. So the answer and the cancel
+/// take one lock, and one gate exists per request because that state is per request:
+///
+/// - The answer is given under the lock. corelibs only enqueues it, asynchronously, on the
+///   task's serial work queue, so the delegate queue never waits while holding the lock.
+/// - ``cancel(_:)`` closes the gate and calls `task.cancel()` under the lock. It runs on a
+///   Dispatch queue (``CancellationSafeRequest/cancel(_:)``), never under the runtime's
+///   task lock, and `task.cancel()` waits on the task's work queue.
+/// - Work-queue items never take this lock: they reach the delegate only by adding an
+///   operation to the delegate queue, which does not wait.
+///
+/// The holder of the lock therefore never waits for a thread that is waiting for the lock,
+/// and the order is fixed: an answer given first is queued ahead of the cancel and handled
+/// before it; an answer that comes after the cancel is dropped, and the cancel's failure
+/// completes the task.
+final class CancellableRedirectGate: NSObject, URLSessionTaskDelegate, Sendable {
+    private let redirectGuard: RedirectGuard
+    private let isCancelled = Mutex(false)
+
+    /// Creates a gate for one request that answers redirects with `redirectGuard`.
+    init(_ redirectGuard: RedirectGuard) {
+        self.redirectGuard = redirectGuard
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        isCancelled.withLock { isCancelled in
+            guard !isCancelled else { return }
+            redirectGuard.urlSession(
+                session,
+                task: task,
+                willPerformHTTPRedirection: response,
+                newRequest: request,
+                completionHandler: completionHandler
+            )
+        }
+    }
+
+    /// Closes the gate and cancels `task`, so no redirect answer can follow the cancel.
+    func cancel(_ task: URLSessionTask) {
+        isCancelled.withLock { isCancelled in
+            isCancelled = true
+            task.cancel()
+        }
+    }
+}
+
+/// A request's task together with its redirect gate, so a cancel goes through the gate.
+struct GatedRequestTask: CancellableRequestTask {
+    let task: URLSessionTask
+    let gate: CancellableRedirectGate?
+
+    func resume() {
+        task.resume()
+    }
+
+    func cancel() {
+        if let gate {
+            gate.cancel(task)
+        } else {
+            task.cancel()
+        }
+    }
+}
+#endif
