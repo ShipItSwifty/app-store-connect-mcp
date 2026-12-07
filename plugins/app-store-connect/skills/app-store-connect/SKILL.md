@@ -133,7 +133,8 @@ Only when the aggregating tools above miss, walk the hierarchy:
 (`failed_only` narrows it) → `asc_ci_get_build_run` (run plus its actions) →
 `asc_ci_get_issues` / `asc_ci_get_test_results` / `asc_ci_get_artifacts` for one action.
 `asc_ci_analyze_log` parses a log the user pastes, or one artifact URL, without
-fetching a whole report.
+fetching a whole report; the URL must be an https download URL that
+`asc_ci_get_artifacts` or `asc_ci_failure_report` returned earlier in the session.
 
 ### App analytics
 

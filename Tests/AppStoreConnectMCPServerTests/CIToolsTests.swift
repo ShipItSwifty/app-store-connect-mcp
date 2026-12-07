@@ -138,6 +138,53 @@ struct CIToolsTests {
         #expect(text(result).contains("compileError"))
     }
 
+    @Test("asc_ci_analyze_log refuses a URL no response named, without fetching it")
+    func analyzeLogRefusesUnnamedURL() async throws {
+        let client = makeMockMCPClient([
+            .init(statusCode: 200, body: Data("Sources/A.swift:3:1: error: boom\n".utf8))
+        ])
+        let error = await #expect(throws: ASCError.self) {
+            _ = try await CITools.call(
+                name: "asc_ci_analyze_log",
+                arguments: ["download_url": .string("https://downloads.example.test/logs/xcodebuild.log")]
+            ) { client }
+        }
+        let message = error?.localizedDescription ?? ""
+        #expect(message.contains("downloads.example.test"))
+        #expect(message.contains("asc_ci_get_artifacts"))
+        #expect(MCPMockURLProtocol.observedRequests().isEmpty, "nothing is fetched")
+    }
+
+    @Test("asc_ci_analyze_log downloads a URL that asc_ci_get_artifacts returned, without the token")
+    func analyzeLogDownloadsNamedURL() async throws {
+        let downloadURL = "https://downloads.example.test/logs/xcodebuild.log"
+        let client = makeMockMCPClient([
+            jsonCanned(
+                ["data": [["id": "ar-1", "attributes": ["fileType": "LOG", "fileName": "xcodebuild.log", "downloadUrl": downloadURL]]]],
+                pathContains: "/artifacts"
+            ),
+            .init(statusCode: 200, body: Data("Sources/A.swift:3:1: error: boom\n".utf8), pathContains: "downloads.example.test"),
+        ])
+
+        let artifacts = try await CITools.call(
+            name: "asc_ci_get_artifacts",
+            arguments: ["build_action_id": .string("act-1")]
+        ) { client }
+        #expect(text(artifacts).contains("downloads.example.test"))
+
+        let result = try await CITools.call(
+            name: "asc_ci_analyze_log",
+            arguments: ["download_url": .string(downloadURL)]
+        ) { client }
+        #expect(result.isError == false)
+        #expect(text(result).contains("compileError"))
+
+        let requests = MCPMockURLProtocol.observedRequests()
+        #expect(requests.map(\.url).last == downloadURL)
+        #expect(requests.first?.authorization == "Bearer test-token")
+        #expect(requests.last?.authorization == nil)
+    }
+
     @Test("asc_ci_list_build_runs dispatches to the client and serializes the envelope")
     func listBuildRuns() async throws {
         let client = makeMockMCPClient([

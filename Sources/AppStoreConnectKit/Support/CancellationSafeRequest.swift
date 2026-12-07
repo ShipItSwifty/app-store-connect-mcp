@@ -179,17 +179,29 @@ extension URLSession {
     ///
     /// Every request this module sends goes through here. On swift-corelibs-foundation it runs
     /// through ``CancellationSafeRequest/run(_:)``; on Apple platforms it is Foundation's own
-    /// `data(for:)`, whose cancellation does not block.
+    /// `data(for:delegate:)`, whose cancellation does not block.
     ///
-    /// - Parameter request: The request to send.
+    /// - Parameters:
+    ///   - request: The request to send.
+    ///   - redirectGuard: Decides which redirects are followed, as the task's own delegate on
+    ///     both platforms. `nil` leaves redirects to the session.
     /// - Returns: The response body and the response.
-    func cancellationSafeData(for request: URLRequest) async throws -> (Data, URLResponse) {
+    func cancellationSafeData(
+        for request: URLRequest,
+        redirectGuard: RedirectGuard? = nil
+    ) async throws -> (Data, URLResponse) {
         #if canImport(FoundationNetworking)
         try await CancellationSafeRequest.run { completion in
-            dataTask(with: request, completionHandler: completion)
+            let task = dataTask(with: request, completionHandler: completion)
+            // swift-corelibs-foundation asks the task's delegate about a redirect even for a
+            // task with a completion handler; it must be set before the task is resumed.
+            if let redirectGuard {
+                task.delegate = redirectGuard
+            }
+            return task
         }
         #else
-        try await data(for: request)
+        try await data(for: request, delegate: redirectGuard)
         #endif
     }
 }
