@@ -352,3 +352,17 @@ func reportViews() async throws {
         #expect(view["text"]?.stringValue == ReportView.html)
     }
 }
+
+@Test("Client sampling needs an explicit, bounded excerpt and host support")
+func samplingRequest() throws {
+    var call = CallTool.Parameters(name: DiagnosticSummary.sampling.name, arguments: ["excerpt": "Compilation failed"])
+    #expect(try DiagnosticSummary.sample(call, supported: false).isError)
+    let result = try DiagnosticSummary.sample(call, supported: true)
+    guard case .requests(let inputs, _) = result.inputRequirement else {
+        Issue.record("No sampling request")
+        return
+    }
+    #expect(inputs.count == 1)
+    call.arguments = ["excerpt": .string(String(repeating: "a", count: 4001))]
+    #expect(throws: MCPError.self) { try DiagnosticSummary.sample(call, supported: true) }
+}
