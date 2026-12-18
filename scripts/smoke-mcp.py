@@ -67,7 +67,7 @@ def smoke(binary, legacy):
         call("resources/templates/list")
         call("prompts/get", {"name": "triage_ci_failure"})
         if not legacy:
-            assert tools["ttlMs"] == 0 and tools["cacheScope"] == "private"
+            assert tools["ttlMs"] == 300000 and tools["cacheScope"] == "private"
         process.stdin.close()
         assert process.wait(timeout=10) == 0
     finally:

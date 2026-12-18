@@ -180,11 +180,13 @@ struct ModernProtocolTests {
                 let response = try await wire.call(method)
                 let result = try #require(response["result"]?.objectValue)
                 #expect(result["resultType"] == .string("complete"))
-                #expect(result["ttlMs"] == .int(0))
+                let ttl = ["tools/list", "resources/list"].contains(method) ? 300_000 : 1_800_000
+                #expect(result["ttlMs"] == .int(ttl))
                 #expect(result["cacheScope"] == .string("private"))
             }
             let resource = try await wire.call("resources/read", params: ["uri": .string("asc://apps")])
             #expect(resource["result"]?.objectValue?["contents"]?.arrayValue?.isEmpty == false)
+            #expect(resource["result"]?.objectValue?["ttlMs"] == .int(0))
             #expect(resource["result"]?.objectValue?["cacheScope"] == .string("private"))
             let prompt = try await wire.call("prompts/get", params: ["name": .string("triage_ci_failure")])
             #expect(prompt["result"]?.objectValue?["resultType"] == .string("complete"))
