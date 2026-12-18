@@ -66,6 +66,32 @@ private func withWireServer(_ operation: @Sendable (WireHarness, Server) async t
 
 @Suite("Modern and legacy MCP wire protocol", .serialized)
 struct ModernProtocolTests {
+    @Test("Log analysis reports ordered progress only for the requesting token")
+    func progress() async throws {
+        try await withWireServer { wire, _ in
+            var meta = modernMeta
+            meta["progressToken"] = "analysis"
+            try await wire.transport.send(
+                requestData(
+                    "tools/call",
+                    params: [
+                        "name": "asc_ci_analyze_log", "arguments": ["text": "error: example"], "_meta": .object(meta),
+                    ]))
+            try await withinDeadline {
+                var iterator = wire.responses.makeAsyncIterator()
+                for step in 0...1 {
+                    let data = try await #require(iterator.next())
+                    let event = try #require(JSONDecoder().decode(Value.self, from: data).objectValue)
+                    #expect(event["method"] == "notifications/progress")
+                    #expect(event["params"]?.objectValue?["progressToken"] == "analysis")
+                    #expect(event["params"]?.objectValue?["progress"] == .int(step))
+                }
+                let data = try await #require(iterator.next())
+                #expect(try JSONDecoder().decode(Value.self, from: data).objectValue?["result"] != nil)
+            }
+        }
+    }
+
     @Test("Cancelled handlers that return a result do not emit a late stdio response")
     func cancellationWithSwallowedError() async throws {
         try await withWireServer { wire, server in

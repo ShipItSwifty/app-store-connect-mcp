@@ -39,7 +39,9 @@ enum ReportingTools {
             outputSchema: CITools.analyticsCatalogOutputSchema
         ) { args, makeClient in
             let client = try makeClient()
+            try await args.progress(0, "Resolving app")
             let appID = try await AppStoreTools.resolveAppID(args, client: client)
+            try await args.progress(1, "Loading analytics catalog")
             let requests = try await client.analyticsReportRequests(appID: appID).data
 
             let category = try args.string("category")
@@ -88,7 +90,9 @@ enum ReportingTools {
             outputSchema: CITools.analyticsReportOutputSchema
         ) { args, makeClient in
             let client = try makeClient()
+            try await args.progress(0, "Resolving app")
             let appID = try await AppStoreTools.resolveAppID(args, client: client)
+            try await args.progress(1, "Fetching analytics report segments")
             let result = try await client.latestAnalyticsReport(
                 appID: appID,
                 reportName: args.string("report_name"),
@@ -97,6 +101,7 @@ enum ReportingTools {
                 processingDate: args.string("processing_date"),
                 maxRows: args.int("max_rows", default: defaultRowLimit, max: 1000)
             )
+            try await args.progress(2, "Preparing analytics results")
             guard let result else { return try json(AnalyticsReportPayload(found: false, report: nil)) }
             return try json(AnalyticsReportPayload(found: true, report: result))
         },

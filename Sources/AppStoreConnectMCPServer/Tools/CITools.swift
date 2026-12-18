@@ -189,11 +189,14 @@ enum CITools {
             ],
             outputSchema: OutputSchemas.failureReport
         ) { args, makeClient in
-            try json(
+            try await args.progress(0, "Collecting failed actions, issues and tests")
+            let result = try json(
                 await makeClient().ciFailureReport(
                     buildRunID: args.require("build_run_id"),
                     workflowName: args.string("workflow_name")
                 ))
+            try await args.progress(1, "Prepared failure report")
+            return result
         },
 
         ToolSpec(
@@ -211,11 +214,14 @@ enum CITools {
             ],
             outputSchema: OutputSchemas.failureReportWithLogs
         ) { args, makeClient in
-            try json(
+            try await args.progress(0, "Collecting failed actions and analyzing log artifacts")
+            let result = try json(
                 await makeClient().ciFailureReportWithLogs(
                     buildRunID: args.require("build_run_id"),
                     workflowName: args.string("workflow_name")
                 ))
+            try await args.progress(1, "Prepared failure report")
+            return result
         },
 
         ToolSpec(
@@ -240,12 +246,15 @@ enum CITools {
             ],
             outputSchema: OutputSchemas.latestFailure
         ) { args, makeClient in
-            try json(
+            try await args.progress(0, "Looking up the latest failed run")
+            let result = try json(
                 await makeClient().ciLatestFailureReport(
                     workflowID: args.string("workflow_id"),
                     productID: args.string("product_id"),
                     appID: args.string("app_id")
                 ))
+            try await args.progress(1, "Prepared failure report")
+            return result
         },
 
         ToolSpec(
@@ -267,12 +276,18 @@ enum CITools {
             ]
         ) { args, makeClient in
             if let text = try args.string("text") {
-                return try json(CILogParser().parse(text))
+                try await args.progress(0, "Parsing build log")
+                let analysis = CILogParser().parse(text)
+                try await args.progress(1, "Encoding findings")
+                return try json(analysis)
             }
             let downloadURL = try args.require("download_url")
             let client = try makeClient()
             do {
-                return try json(await client.analyzeArtifactLog(from: downloadURL))
+                try await args.progress(0, "Downloading and parsing log artifact")
+                let analysis = try await client.analyzeArtifactLog(from: downloadURL)
+                try await args.progress(1, "Encoding findings")
+                return try json(analysis)
             } catch ASCError.invalidConfiguration(let reason) where isWellFormedDownloadURL(downloadURL) {
                 // A well-formed https URL is refused only because no response returned it, so
                 // say which tools return one; the scheme and userinfo refusals stand alone.

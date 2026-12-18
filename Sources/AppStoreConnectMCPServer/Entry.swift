@@ -80,9 +80,11 @@ struct AppStoreConnectMCP {
             try ServerPrompts.get(name: params.name, arguments: params.arguments ?? [:])
         }
 
-        await server.setHandler(for: CallTool.self) { params, _ in
+        await server.setHandler(for: CallTool.self) { params, context in
             do {
-                return try await CITools.call(name: params.name, arguments: params.arguments ?? [:], makeClient: makeClient)
+                return try await ToolArguments.$request.withValue(context) {
+                    try await CITools.call(name: params.name, arguments: params.arguments ?? [:], makeClient: makeClient)
+                }
             } catch is CancellationError {
                 throw CancellationError()
             } catch let error as ASCError {
