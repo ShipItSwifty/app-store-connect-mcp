@@ -1,7 +1,7 @@
 import AppStoreConnectKit
-import AppStoreConnectMCPSDK
 import Foundation
 import Logging
+import MCP
 
 #if canImport(FoundationNetworking)
 import FoundationNetworking
@@ -41,15 +41,13 @@ struct AppStoreConnectMCP {
 
         // Blocks while the transport runs the stdio read loop, and returns once the
         // client closes it — so the process exits with its host instead of lingering.
-        await server.waitUntilCompleted()
+        try await server.waitUntilFinished()
     }
 
     /// Shared registration for the executable and wire-protocol checks.
     static func makeServer(makeClient: @escaping CITools.ClientProvider = CITools.defaultClient) async -> Server {
         let server = Server(
-            name: "app-store-connect-mcp",
-            version: ASCMCPVersion.current,
-            title: "App Store Connect",
+            info: .init(name: "app-store-connect-mcp", version: ASCMCPVersion.current, title: "App Store Connect"),
             instructions: ServerInstructions.text,
             capabilities: .init(
                 prompts: .init(listChanged: false),
@@ -59,40 +57,40 @@ struct AppStoreConnectMCP {
             configuration: .strict
         )
 
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: CITools.all)
         }
 
-        await server.withMethodHandler(ListResources.self) { _ in
+        await server.setHandler(for: ListResources.self) { _, _ in
             .init(resources: ServerResources.resources)
         }
 
-        await server.withMethodHandler(ListResourceTemplates.self) { _ in
+        await server.setHandler(for: ListResourceTemplates.self) { _, _ in
             .init(templates: ServerResources.templates)
         }
 
-        await server.withMethodHandler(ReadResource.self) { params in
+        await server.setHandler(for: ReadResource.self) { params, _ in
             try await ServerResources.read(uri: params.uri, makeClient: makeClient)
         }
-        await server.withMethodHandler(ListPrompts.self) { _ in
+        await server.setHandler(for: ListPrompts.self) { _, _ in
             .init(prompts: ServerPrompts.all)
         }
 
-        await server.withMethodHandler(GetPrompt.self) { params in
+        await server.setHandler(for: GetPrompt.self) { params, _ in
             try ServerPrompts.get(name: params.name, arguments: params.arguments ?? [:])
         }
 
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             do {
                 return try await CITools.call(name: params.name, arguments: params.arguments ?? [:], makeClient: makeClient)
             } catch is CancellationError {
                 throw CancellationError()
             } catch let error as ASCError {
                 try Task.checkCancellation()
-                return .init(content: [.plainText("App Store Connect error: \(error.localizedDescription)")], isError: true)
+                return .init(content: [.text("App Store Connect error: \(error.localizedDescription)")], isError: true)
             } catch {
                 try Task.checkCancellation()
-                return .init(content: [.plainText("Error: \(error.localizedDescription)")], isError: true)
+                return .init(content: [.text("Error: \(error.localizedDescription)")], isError: true)
             }
         }
 

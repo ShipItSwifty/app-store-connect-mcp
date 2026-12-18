@@ -1,5 +1,5 @@
-import AppStoreConnectMCPSDK
 import Foundation
+import MCP
 import Testing
 
 @testable import AppStoreConnectKit
@@ -56,7 +56,7 @@ func schemaViolations(_ value: Value, against schema: Value, at path: String) ->
 extension Value {
     fileprivate func matches(jsonType type: String) -> Bool {
         switch (type, self) {
-        case ("object", .object), ("array", .array), ("boolean", .bool), ("string", .string), ("string", .data):
+        case ("object", .object), ("array", .array), ("boolean", .bool), ("string", .string):
             return true
         case ("integer", .int), ("number", .int), ("number", .double):
             return true
@@ -136,16 +136,16 @@ struct StructuredOutputTests {
 
     @Test("Only a JSON object becomes structuredContent, and errors stay as they are")
     func onlyObjectsAreStructured() {
-        let array = CallTool.Result(content: [.plainText("[1,2]")], isError: false)
+        let array = CallTool.Result(content: [.text("[1,2]")], isError: false)
         #expect(array.addingStructuredContent().structuredContent == nil)
 
-        let prose = CallTool.Result(content: [.plainText("not json")], isError: false)
+        let prose = CallTool.Result(content: [.text("not json")], isError: false)
         #expect(prose.addingStructuredContent().structuredContent == nil)
 
-        let failure = CallTool.Result(content: [.plainText("{\"a\":1}")], isError: true)
+        let failure = CallTool.Result(content: [.text("{\"a\":1}")], isError: true)
         #expect(failure.addingStructuredContent().structuredContent == nil)
 
-        let object = CallTool.Result(content: [.plainText("{\"a\":\"x\"}")], isError: false)
+        let object = CallTool.Result(content: [.text("{\"a\":\"x\"}")], isError: false)
         #expect(object.addingStructuredContent().structuredContent == .object(["a": .string("x")]))
     }
 

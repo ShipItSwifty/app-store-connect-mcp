@@ -1,5 +1,5 @@
-import AppStoreConnectMCPSDK
 import Foundation
+import MCP
 import Testing
 
 @testable import AppStoreConnectKit
@@ -65,7 +65,7 @@ struct ServerResourcesTests {
         #expect(result.contents.count == 1)
         #expect(content.uri == "asc://rate-limit")
         #expect(content.mimeType == "application/json")
-        #expect(content.text?.contains("3500") == true)
+        #expect(content.payload?.contains("3500") == true)
     }
 
     @Test("A templated read passes the bound argument to the tool")
@@ -74,7 +74,7 @@ struct ServerResourcesTests {
             jsonCanned(["data": [["id": "b1", "attributes": ["version": "42"]]]], pathContains: "app-7")
         ])
         let result = try await ServerResources.read(uri: "asc://apps/app-7/builds") { client }
-        #expect(result.contents.first?.text?.contains("b1") == true)
+        #expect(result.contents.first?.payload?.contains("b1") == true)
     }
 
     @Test("The rate-limit heads-up is not folded into a resource's contents")
@@ -84,7 +84,7 @@ struct ServerResourcesTests {
         ])
         let result = try await ServerResources.read(uri: "asc://rate-limit") { client }
         #expect(result.contents.count == 1)
-        #expect(result.contents.first?.text?.contains("⚠️") == false)
+        #expect(result.contents.first?.payload?.contains("⚠️") == false)
     }
 
     @Test("An unknown URI is an invalid-params error")
@@ -100,5 +100,12 @@ struct ServerResourcesTests {
         await #expect(throws: MCPError.self) {
             _ = try await ServerResources.read(uri: "asc://apps/app-1/ci/latest-failure") { client }
         }
+    }
+}
+
+extension Resource.Content {
+    fileprivate var payload: String? {
+        guard case .text(let value) = body else { return nil }
+        return value
     }
 }

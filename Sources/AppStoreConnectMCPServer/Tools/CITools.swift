@@ -1,6 +1,6 @@
 import AppStoreConnectKit
-import AppStoreConnectMCPSDK
 import Foundation
+import MCP
 import Synchronization
 
 /// The App Store Connect read/diagnostic tools exposed by this MCP server.
@@ -346,10 +346,10 @@ enum CITools {
             + "Requests pause automatically at \(Int((status.throttleThreshold * 100).rounded()))% — "
             + "consider narrowing further calls."
         return .init(
-            content: result.content + [.plainText(hint)],
+            content: result.content + [.text(hint)],
             structuredContent: result.structuredContent,
             isError: result.isError,
-            _meta: result._meta
+            meta: result.meta
         )
     }
 
@@ -363,9 +363,9 @@ enum CITools {
             // A write tool that exists but is switched off should say so; only a name
             // this server has never heard of is "unknown".
             if let disabled = WriteTools.specsByName[name] {
-                return .init(content: [.plainText(WriteTools.disabledMessage(for: disabled.name))], isError: true)
+                return .init(content: [.text(WriteTools.disabledMessage(for: disabled.name))], isError: true)
             }
-            return .init(content: [.plainText("Unknown tool: \(name)")], isError: true)
+            return .init(content: [.text("Unknown tool: \(name)")], isError: true)
         }
         let result = try await spec.handler(ToolArguments(arguments), makeClient)
         return spec.outputSchema == nil ? result : result.addingStructuredContent()
@@ -444,7 +444,7 @@ enum CITools {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(value)
-        return .init(content: [.plainText(String(decoding: data, as: UTF8.self))], isError: false)
+        return .init(content: [.text(String(decoding: data, as: UTF8.self))], isError: false)
     }
 
     // MARK: - Output schemas

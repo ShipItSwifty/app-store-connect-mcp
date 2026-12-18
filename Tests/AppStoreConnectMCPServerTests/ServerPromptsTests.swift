@@ -1,5 +1,5 @@
-import AppStoreConnectMCPSDK
 import Foundation
+import MCP
 import Testing
 
 @testable import AppStoreConnectMCPServer
@@ -15,7 +15,7 @@ struct ServerPromptsTests {
 
     private func text(_ result: GetPrompt.Result) -> String {
         result.messages.compactMap { message -> String? in
-            if case .text(let value) = message.content { return value }
+            if let value = message.content.textValue { return value }
             return nil
         }.joined(separator: "\n")
     }

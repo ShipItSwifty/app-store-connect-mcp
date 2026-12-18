@@ -1,17 +1,8 @@
 import AppStoreConnectKit
-import AppStoreConnectMCPSDK
 import Foundation
+import MCP
 
-extension Tool.Content {
-    /// A plain text content block.
-    ///
-    /// The SDK's `.text(_:)` / `.text(text:metadata:)` convenience factories are
-    /// deprecated in favour of the three-argument case; this keeps call sites short
-    /// without reaching for a deprecated overload.
-    static func plainText(_ text: String) -> Self {
-        .text(text: text, annotations: nil, _meta: nil)
-    }
-
+extension ContentBlock {
     var isText: Bool {
         if case .text = self { return true }
         return false
@@ -120,8 +111,6 @@ struct ToolArguments: Sendable {
             return String(number)
         case .double(let number):
             if let integral = Int(exactly: number) { return String(integral) }
-        case .data:
-            return value.description
         case .null, .bool, .array, .object:
             break
         }
@@ -147,7 +136,7 @@ struct ToolArguments: Sendable {
             number = Int(exactly: double)
         case .string(let string):
             number = Int(string.trimmingCharacters(in: .whitespaces))
-        case .null, .bool, .data, .array, .object:
+        case .null, .bool, .array, .object:
             number = nil
         }
         guard let number else { throw Self.wrongType(key, value, expected: "an integer") }
@@ -168,7 +157,7 @@ struct ToolArguments: Sendable {
             return true
         case .string(let string) where string.lowercased() == "false":
             return false
-        case .null, .int, .double, .string, .data, .array, .object:
+        case .null, .int, .double, .string, .array, .object:
             throw Self.wrongType(key, value, expected: "a boolean (true or false)")
         }
     }
@@ -200,7 +189,7 @@ struct ToolArguments: Sendable {
             if let parameters = Self.parseQueryString(text.hasPrefix("?") ? String(text.dropFirst()) : text) {
                 return parameters
             }
-        case .null, .bool, .int, .double, .data, .array:
+        case .null, .bool, .int, .double, .array:
             break
         }
         throw Self.wrongQuery(key, Self.describe(value))
@@ -263,8 +252,6 @@ struct ToolArguments: Sendable {
             return Int(exactly: number).map(String.init) ?? String(number)
         case .bool(let bool):
             return bool ? "true" : "false"
-        case .data:
-            return value.description
         case .null, .array, .object:
             return nil
         }
@@ -311,8 +298,6 @@ struct ToolArguments: Sendable {
         case .string(let string):
             let shown = string.count > 40 ? String(string.prefix(40)) + "…" : string
             return "the string \"\(shown)\""
-        case .data:
-            return "a data URL"
         case .array:
             return "an array"
         case .object:
@@ -385,9 +370,9 @@ struct ToolSpec: Sendable {
 
         return Tool(
             name: name,
-            title: title,
             description: description,
             inputSchema: .object(schema),
+            title: title,
             annotations: .init(
                 title: title,
                 readOnlyHint: isReadOnly,
@@ -419,6 +404,6 @@ extension CallTool.Result {
         guard let structured else { return self }
         // `Optional.some` pins the non-throwing overload; a bare `Value` would match
         // the SDK's generic `Codable` initializer, which throws.
-        return CallTool.Result(content: content, structuredContent: Optional.some(structured), isError: isError, _meta: _meta)
+        return CallTool.Result(content: content, structuredContent: Optional.some(structured), isError: isError, meta: meta)
     }
 }

@@ -1,6 +1,6 @@
 import AppStoreConnectKit
-import AppStoreConnectMCPSDK
 import Foundation
+import MCP
 
 /// The App Store / TestFlight side of the tool catalog.
 ///
@@ -375,9 +375,9 @@ enum AppStoreTools {
             let data = try await makeClient().getRaw(path, query: query)
             // An empty text block reads as nothing having happened; say what Apple sent.
             guard !data.isEmpty else {
-                return .init(content: [.plainText("App Store Connect answered with an empty body.")], isError: false)
+                return .init(content: [.text("App Store Connect answered with an empty body.")], isError: false)
             }
-            return .init(content: [.plainText(String(decoding: data, as: UTF8.self))], isError: false)
+            return .init(content: [.text(String(decoding: data, as: UTF8.self))], isError: false)
         },
     ]
 

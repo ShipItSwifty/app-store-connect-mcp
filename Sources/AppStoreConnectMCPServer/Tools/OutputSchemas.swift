@@ -1,4 +1,4 @@
-import AppStoreConnectMCPSDK
+import MCP
 
 /// JSON Schemas for the tools whose result is a stable, documented object.
 ///

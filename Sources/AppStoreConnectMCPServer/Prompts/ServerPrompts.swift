@@ -1,5 +1,5 @@
-import AppStoreConnectMCPSDK
 import Foundation
+import MCP
 
 /// Guidance sent in modern discovery or legacy initialization's `instructions` field.
 ///
@@ -116,7 +116,7 @@ enum ServerPrompts {
             title: "Diagnose App Review status",
             description: "Explain where the latest App Store version stands in review and what the developer must do next.",
             arguments: [
-                .init(name: "bundle_id", description: "Bundle identifier of the app.", required: true)
+                .init(name: "bundle_id", description: "Bundle identifier of the app.", isRequired: true)
             ]
         ) { args in
             """
@@ -140,7 +140,7 @@ enum ServerPrompts {
             title: "Why can't testers see a build?",
             description: "Explain why a TestFlight build is or isn't available to internal and external testers.",
             arguments: [
-                .init(name: "bundle_id", description: "Bundle identifier of the app.", required: true),
+                .init(name: "bundle_id", description: "Bundle identifier of the app.", isRequired: true),
                 .init(name: "version", description: "Build number (CFBundleVersion). Defaults to the newest build."),
             ]
         ) { args in
@@ -163,7 +163,7 @@ enum ServerPrompts {
             title: "Investigate crashes and hangs",
             description: "Explain TestFlight crashes and the hang, launch, and disk-write signatures real devices reported.",
             arguments: [
-                .init(name: "bundle_id", description: "Bundle identifier of the app.", required: true),
+                .init(name: "bundle_id", description: "Bundle identifier of the app.", isRequired: true),
                 .init(
                     name: "build_id",
                     description: "Build to inspect. Defaults to the build live on the App Store, else the newest tested one."
@@ -196,7 +196,7 @@ enum ServerPrompts {
             title: "Release health check",
             description: "One-pass status of an app's current release: version state, build, rollout, signing, and recent reviews.",
             arguments: [
-                .init(name: "bundle_id", description: "Bundle identifier of the app.", required: true)
+                .init(name: "bundle_id", description: "Bundle identifier of the app.", isRequired: true)
             ]
         ) { args in
             """
@@ -232,12 +232,12 @@ enum ServerPrompts {
         }
         // Hosts send blank form fields as empty strings; treat them as absent.
         let arguments = arguments.filter { !$0.value.trimmingCharacters(in: .whitespaces).isEmpty }
-        for argument in spec.arguments where argument.required == true && arguments[argument.name] == nil {
+        for argument in spec.arguments where argument.isRequired && arguments[argument.name] == nil {
             throw MCPError.invalidParams("Prompt '\(name)' needs the '\(argument.name)' argument.")
         }
         return GetPrompt.Result(
-            description: spec.description,
-            messages: [.user(.text(text: spec.render(arguments)))]
+            messages: [.user(.text(spec.render(arguments)))],
+            description: spec.description
         )
     }
 
