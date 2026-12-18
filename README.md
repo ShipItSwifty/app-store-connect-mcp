@@ -188,6 +188,7 @@ Set these environment variables (same names as `altool` / Fastlane):
 | `ASC_PRIVATE_KEY` | one of these two | The raw `.p8` PEM contents |
 | `ASC_VENDOR_NUMBER` | no | Default vendor number for `asc_sales_report` |
 | `ASC_ENABLE_WRITES` | no | `1` / `true` / `yes` advertises the [write tools](#writes-opt-in); anything else keeps the server read-only |
+| `ASC_CONFIRM_WRITES` | no | With writes enabled, set to `1` to require a trusted client to confirm each write through form elicitation. Approval expires after five minutes. Unsupported clients cannot write. |
 
 Credentials are read on the first tool call, not at startup, so the server starts (and
 lists its tools) without them; a call made with them missing returns an error naming the

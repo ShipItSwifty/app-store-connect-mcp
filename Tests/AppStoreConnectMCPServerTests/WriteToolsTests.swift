@@ -292,3 +292,29 @@ struct WriteToolsTests {
         #expect(group?["id"] as? String == "grp-1")
     }
 }
+
+@Test("Confirmations bind the exact arguments and reject replay")
+func writeConfirmation() async throws {
+    let gate = WriteConfirmation()
+    var call = CallTool.Parameters(name: "asc_submit_for_review", arguments: ["version_id": "one"])
+    #expect(try await gate.check(call, supported: false)?.isError == true)
+    let prompt = try await gate.check(call, supported: true)
+    guard case .requests(_, let token) = prompt?.inputRequirement else {
+        Issue.record("Missing approval challenge")
+        return
+    }
+    call.requestState = try #require(token)
+    call.inputResponses = ["approval": .elicitation(.init(action: .accept, content: ["confirm": true]))]
+    #expect(try await gate.check(call, supported: true) == nil)
+    #expect(try await gate.check(call, supported: true)?.isError == true)
+    call.requestState = nil
+    call.inputResponses = nil
+    guard case .requests(_, let next) = try await gate.check(call, supported: true)?.inputRequirement else {
+        Issue.record("Missing second challenge")
+        return
+    }
+    call.requestState = try #require(next)
+    call.arguments = ["version_id": "two"]
+    call.inputResponses = ["approval": .elicitation(.init(action: .accept, content: ["confirm": true]))]
+    #expect(try await gate.check(call, supported: true)?.isError == true)
+}
