@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory(prefix="asc-package-consumer-") as temporary:
     sources.mkdir(parents=True)
     (consumer / "Package.swift").write_text(
         '// swift-tools-version: 6.3\nimport PackageDescription\n'
-        'let package = Package(name: "Consumer", platforms: [.macOS(.v15)], '
+        'let package = Package(name: "Consumer", platforms: [.macOS(.v26)], '
         f'dependencies: [.package(url: {json.dumps(repository.as_uri())}, exact: "0.0.0"), '
         '.package(url: "https://github.com/ShipItSwifty/google-play-store-mcp.git", exact: "0.3.0")], '
         'targets: [.executableTarget(name: "Consumer", dependencies: ['

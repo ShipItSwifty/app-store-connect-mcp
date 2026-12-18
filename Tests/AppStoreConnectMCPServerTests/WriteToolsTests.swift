@@ -303,7 +303,7 @@ func writeConfirmation() async throws {
         Issue.record("Missing approval challenge")
         return
     }
-    call.requestState = try #require(token)
+    call.requestState = token
     call.inputResponses = ["approval": .elicitation(.init(action: .accept, content: ["confirm": true]))]
     #expect(try await gate.check(call, supported: true) == nil)
     #expect(try await gate.check(call, supported: true)?.isError == true)
@@ -313,8 +313,62 @@ func writeConfirmation() async throws {
         Issue.record("Missing second challenge")
         return
     }
-    call.requestState = try #require(next)
+    call.requestState = next
     call.arguments = ["version_id": "two"]
     call.inputResponses = ["approval": .elicitation(.init(action: .accept, content: ["confirm": true]))]
     #expect(try await gate.check(call, supported: true)?.isError == true)
+}
+
+private func challenge(_ gate: WriteConfirmation, _ call: CallTool.Parameters) async throws -> String? {
+    guard case .requests(_, let token) = try await gate.check(call, supported: true)?.inputRequirement else {
+        Issue.record("Missing approval challenge")
+        return nil
+    }
+    return token
+}
+
+@Test(
+    "A declined, cancelled, unticked or missing answer cancels the write",
+    arguments: [
+        CreateElicitation.Result(action: .decline), CreateElicitation.Result(action: .cancel),
+        CreateElicitation.Result(action: .accept, content: ["confirm": false]), CreateElicitation.Result(action: .accept, content: [:]),
+    ])
+func confirmationRefusals(answer: CreateElicitation.Result) async throws {
+    let gate = WriteConfirmation()
+    var call = CallTool.Parameters(name: "asc_submit_for_review", arguments: ["version_id": "one"])
+    call.requestState = try await challenge(gate, call)
+    call.inputResponses = ["approval": .elicitation(answer)]
+    let result = try await gate.check(call, supported: true)
+    #expect(result?.isError == true)
+    #expect(result?.content.first?.text?.contains("Write cancelled") == true)
+}
+
+@Test("An expired confirmation, or one for another tool, cannot be redeemed")
+func confirmationExpiryAndTool() async throws {
+    let expired = WriteConfirmation(lifetime: .zero)
+    var call = CallTool.Parameters(name: "asc_submit_for_review", arguments: ["version_id": "one"])
+    call.requestState = try await challenge(expired, call)
+    call.inputResponses = ["approval": .elicitation(.init(action: .accept, content: ["confirm": true]))]
+    #expect(try await expired.check(call, supported: true)?.isError == true)
+
+    let gate = WriteConfirmation()
+    var other = CallTool.Parameters(name: "asc_submit_for_review", arguments: ["version_id": "one"])
+    other.requestState = try await challenge(gate, other)
+    other.name = "asc_ci_start_build"
+    other.inputResponses = ["approval": .elicitation(.init(action: .accept, content: ["confirm": true]))]
+    #expect(try await gate.check(other, supported: true)?.isError == true)
+}
+
+@Test("ASC_CONFIRM_WRITES reads the write switch's spellings and refuses anything else")
+func confirmationSwitch() throws {
+    for value in ["1", "true", "YES", " yes "] {
+        #expect(try WriteTools.confirmationRequired(["ASC_CONFIRM_WRITES": value]))
+    }
+    for value in ["0", "false", "No", "", "  "] {
+        #expect(try !WriteTools.confirmationRequired(["ASC_CONFIRM_WRITES": value]))
+    }
+    #expect(try !WriteTools.confirmationRequired([:]))
+    for value in ["on", "2", "enabled"] {
+        #expect(throws: ASCError.self) { try WriteTools.confirmationRequired(["ASC_CONFIRM_WRITES": value]) }
+    }
 }

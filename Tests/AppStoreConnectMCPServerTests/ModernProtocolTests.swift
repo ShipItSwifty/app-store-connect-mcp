@@ -1,3 +1,4 @@
+import AppStoreConnectKit
 import Foundation
 import MCP
 import Testing
@@ -149,7 +150,7 @@ struct ModernProtocolTests {
             let result = try #require(discover["result"]?.objectValue)
             #expect(result["resultType"] == .string("complete"))
             #expect(result["supportedVersions"]?.arrayValue?.contains(.string("2026-07-28")) == true)
-            #expect(result["_meta"]?.objectValue?[MetaKey.serverInfo]?.objectValue?["name"] == .string("app-store-connect-mcp"))
+            #expect(result["_meta"]?.objectValue?[MetaKey.serverInfo]?.objectValue?["name"] == .string(AppStoreConnectMCP.info.name))
             #expect(result["instructions"]?.stringValue?.isEmpty == false)
             #expect(result["ttlMs"] == .int(0))
             #expect(result["cacheScope"] == .string("private"))
@@ -353,26 +354,66 @@ func reportViews() async throws {
     }
 }
 
-@Test("Client sampling needs an explicit, bounded excerpt and host support")
-func samplingRequest() throws {
-    var call = CallTool.Parameters(name: DiagnosticSummary.sampling.name, arguments: ["excerpt": "Compilation failed"])
-    #expect(try DiagnosticSummary.sample(call, supported: false).isError)
-    let result = try DiagnosticSummary.sample(call, supported: true)
-    guard case .requests(let inputs, _) = result.inputRequirement else {
-        Issue.record("No sampling request")
-        return
-    }
-    #expect(inputs.count == 1)
-    call.arguments = ["excerpt": .string(String(repeating: "a", count: 4001))]
-    #expect(throws: MCPError.self) { try DiagnosticSummary.sample(call, supported: true) }
-}
-
-@Test("Local summaries require opt-in and are distinct from host sampling")
-func localModelGate() {
+@Test("Local summaries require opt-in and a bounded excerpt")
+func localModelGate() throws {
     #expect(!LocalSummary.available(enabled: false))
-    #expect(LocalSummary.tool.name != DiagnosticSummary.sampling.name)
-    #expect(LocalSummary.tool.inputSchema == DiagnosticSummary.sampling.inputSchema)
     #if !os(macOS)
     #expect(!LocalSummary.available(enabled: true))
     #endif
+    var call = CallTool.Parameters(name: LocalSummary.tool.name, arguments: ["excerpt": "Compilation failed"])
+    #expect(try LocalSummary.excerpt(call) == "Compilation failed")
+    call.arguments = ["excerpt": .string(String(repeating: "a", count: LocalSummary.maximumExcerptLength + 1))]
+    #expect(throws: MCPError.self) { try LocalSummary.excerpt(call) }
+    call.arguments = [:]
+    #expect(throws: (any Error).self) { try LocalSummary.excerpt(call) }
+}
+
+@Test("An unknown tool is a protocol error, while a disabled write tool still names its switch")
+func unknownTool() async throws {
+    let server = try await AppStoreConnectMCP.makeServer(environment: [:]) { makeMockMCPClient([]) }
+    let pair = InMemoryTransport.makePair()
+    try await server.start(transport: pair.server)
+    let client = Client(name: "ExampleApp", version: "1")
+    _ = try await client.connect(transport: pair.client)
+    await #expect(throws: MCPError.self) { _ = try await client.callTool(name: "asc_does_not_exist", arguments: [:]) }
+    let disabled = try await client.callTool(name: "asc_submit_for_review", arguments: [:])
+    #expect(disabled.isError)
+    #expect(disabled.content.first?.text?.contains(WriteTools.enableVariable) == true)
+    await client.disconnect()
+    await server.stop()
+}
+
+@Test("An unrecognised confirmation switch stops the server from starting")
+func confirmationSwitchAtStartup() async throws {
+    await #expect(throws: ASCError.self) {
+        _ = try await AppStoreConnectMCP.makeServer(environment: ["ASC_CONFIRM_WRITES": "maybe"]) { makeMockMCPClient([]) }
+    }
+}
+
+@Test("A startup failure is described in one line")
+func startupFailureMessage() {
+    let message = AppStoreConnectMCP.describe(ASCError.invalidConfiguration(reason: "Missing ASC_OAUTH_SUBJECT for HTTP mode."))
+    #expect(message.contains("ASC_OAUTH_SUBJECT"))
+    #expect(!message.contains("\n"))
+}
+
+@Test("A background tool that fails still completes its task with an error result")
+func backgroundFailure() async throws {
+    let server = try await AppStoreConnectMCP.makeServer(environment: [:]) { makeMockMCPClient([]) }
+    let pair = InMemoryTransport.makePair()
+    try await server.start(transport: pair.server)
+    let client = Client(
+        name: "ExampleApp", version: "1",
+        configuration: [.tasks(minimumPollInterval: .milliseconds(20), augmentation: .whenSupported)])
+    _ = try await client.connect(transport: pair.client)
+    _ = try await client.listTools()
+    let submission = try await client.submitToolCall(name: "asc_ci_analyze_log", arguments: [:])
+    if case .task(let handle) = submission {
+        let result = try await handle.result()
+        #expect(result.isError)
+    } else {
+        Issue.record("Expected background execution")
+    }
+    await client.disconnect()
+    await server.stop()
 }

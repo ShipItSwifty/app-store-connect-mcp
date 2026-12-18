@@ -1,6 +1,6 @@
 # Privacy policy
 
-Last updated: October 3, 2026
+Last updated: December 18, 2026
 
 This policy covers the `app-store-connect-mcp` server and the App Store Connect plugin for
 Claude Code. They are published by ShipItSwifty and owned by Arjang Consulting LLC.
@@ -33,8 +33,28 @@ testers, or reports.
   publicly to customer reviews, add builds to TestFlight groups, and invite TestFlight testers
   by email address.
 - **Storage.** The server creates no database and does not persist App Store Connect data or
-  credentials. Standard error may contain operational logs, such as resource identifiers and
-  rate-limit status; they do not include credentials or report contents.
+  credentials. Results of background tasks are held in memory for up to ten minutes so the
+  client can collect them, and are gone when the process exits. Standard error may contain
+  operational logs, such as resource identifiers and rate-limit status; they do not include
+  credentials or report contents.
+
+## Optional features
+
+Each of these is off unless you turn it on in the server's environment.
+
+- **Write confirmation (`ASC_CONFIRM_WRITES`).** Before a write runs, the tool name and its
+  arguments are shown to you through your MCP client for approval. Nothing else is sent.
+- **Resource monitoring (`ASC_WATCH_URIS`).** The server reads the resources you list every
+  five minutes while your client is subscribed to them, keeps the latest copy of each in
+  memory to detect a change, and tells your client when one changes.
+- **On-device summaries (`ASC_ENABLE_LOCAL_MODEL`).** A diagnostic excerpt passed to
+  `asc_summarize_on_device` is processed by Apple's on-device model on your Mac. The server
+  sends it nowhere else and has no fallback to a network model.
+- **Local HTTP (`ASC_HTTP_PORT`).** The server listens on `127.0.0.1` only. Each bearer token
+  a client presents is sent, with the introspection client credentials you configured, to the
+  introspection endpoint you configured (`ASC_OAUTH_INTROSPECTION_URL`), which decides whether
+  it is valid. Tokens are not stored. The server card at `/mcp/server-card` is public to
+  local callers and holds no account data, credentials or tool results.
 
 ## Third parties
 

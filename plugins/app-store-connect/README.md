@@ -19,7 +19,7 @@ Install the server before enabling the plugin.
 
 ## Install and configure in Claude Code
 
-Install the server (macOS and Linux):
+Install the server (macOS 26 or later, and Linux):
 
 ```sh
 brew install ShipItSwifty/tap/app-store-connect-mcp

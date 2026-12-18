@@ -41,7 +41,7 @@ def smoke(binary, legacy):
         result = response["result"]
         if not legacy:
             assert result["resultType"] == "complete", result
-            assert result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "app-store-connect-mcp"
+            assert result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "io.github.shipitswifty/app-store-connect-mcp"
         return result
 
     try:

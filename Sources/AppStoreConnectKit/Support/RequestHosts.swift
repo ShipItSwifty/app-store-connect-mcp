@@ -81,11 +81,16 @@ enum RedirectRule: Sendable {
     /// signed download URL may redirect to another host, but never to plain `http`, an IP
     /// address literal, or a local name (see ``URLOrigin/hostIsAddressOrLocal``).
     case httpsHostName
+    /// No redirect at all. A request whose answer must come from the URL it was sent to, such
+    /// as a token introspection call carrying client credentials, uses it.
+    case never
 
     /// Whether a redirect to `url` may be followed.
     func allows(_ url: URL?) -> Bool {
         guard let url, let target = URLOrigin(url) else { return false }
         switch self {
+        case .never:
+            return false
         case .sameOrigin(let origin):
             return target == origin
         case .httpsHostName:

@@ -86,18 +86,32 @@ jobs:
       - name: Test
         run: swift test --no-parallel
 
+      # Each slice is copied out right after its build: newer SwiftPM writes every architecture
+      # to one products directory, so a later build would overwrite an earlier one in place.
       - name: Build arm64
-        run: swift build -c release --product app-store-connect-mcp --arch arm64 --disable-sandbox
+        run: |
+          swift build -c release --product app-store-connect-mcp --arch arm64 --disable-sandbox
+          mkdir -p slices
+          cp "$(swift build -c release --product app-store-connect-mcp --arch arm64 --show-bin-path)/app-store-connect-mcp" slices/arm64
 
       - name: Build x86_64
-        run: swift build -c release --product app-store-connect-mcp --arch x86_64 --disable-sandbox
+        run: |
+          swift build -c release --product app-store-connect-mcp --arch x86_64 --disable-sandbox
+          cp "$(swift build -c release --product app-store-connect-mcp --arch x86_64 --show-bin-path)/app-store-connect-mcp" slices/x86_64
 
       - name: Create universal binary
         run: |
-          lipo -create -output app-store-connect-mcp \
-            .build/arm64-apple-macosx/release/app-store-connect-mcp \
-            .build/x86_64-apple-macosx/release/app-store-connect-mcp
+          lipo -create -output app-store-connect-mcp slices/arm64 slices/x86_64
           lipo -info app-store-connect-mcp
+          lipo -archs app-store-connect-mcp | tr ' ' '\n' | sort | tr '\n' ' ' | grep -qx 'arm64 x86_64 '
+
+      - name: Check linked libraries
+        run: scripts/check-macos-binary.sh app-store-connect-mcp
+
+      - name: Smoke test universal binary
+        run: |
+          python3 scripts/smoke-mcp.py "$PWD/app-store-connect-mcp"
+          python3 scripts/smoke-http.py "$PWD/app-store-connect-mcp"
 
       - name: Package tarball
         run: |
@@ -147,6 +161,11 @@ jobs:
 
       - name: Build static binary
         run: swift build -c release --product app-store-connect-mcp --static-swift-stdlib
+
+      - name: Smoke test static binary
+        run: |
+          python3 scripts/smoke-mcp.py "$PWD/.build/release/app-store-connect-mcp"
+          python3 scripts/smoke-http.py "$PWD/.build/release/app-store-connect-mcp"
 
       - name: Package tarball
         run: |

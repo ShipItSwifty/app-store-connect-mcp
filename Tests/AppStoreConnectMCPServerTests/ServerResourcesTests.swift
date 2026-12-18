@@ -120,3 +120,60 @@ func watchedResources() async throws {
     #expect(await !monitor.changed(uri, value: ["state": "processing"]))
     #expect(await monitor.changed(uri, value: ["state": "ready"]))
 }
+
+private actor Recorder {
+    private(set) var uris: [String] = []
+    func record(_ uri: String) { uris.append(uri) }
+}
+
+private func statusRead(_ state: String) -> StatusMonitor.Reader {
+    { uri in .init(contents: [.text(#"{"state":"\#(state)"}"#, uri: uri, mimeType: "application/json")]) }
+}
+
+@Test("The monitor reads only subscribed resources and notifies when one changes")
+func monitorPolling() async throws {
+    let builds = "asc://apps/123/builds"
+    let status = "asc://bundles/com.example.app/submission-status"
+    let monitor = try StatusMonitor("\(builds),\(status)")
+    let reads = Recorder()
+    let notified = Recorder()
+    let notify: StatusMonitor.Notifier = { await notified.record($0) }
+
+    let recordingRead: StatusMonitor.Reader = { uri in
+        await reads.record(uri)
+        return try await statusRead("a")(uri)
+    }
+    await monitor.poll(read: recordingRead, notify: notify)
+    #expect(await reads.uris.isEmpty)
+
+    try await monitor.subscribe(builds)
+    await monitor.poll(read: statusRead("a"), notify: notify)
+    await monitor.poll(read: statusRead("a"), notify: notify)
+    #expect(await notified.uris.isEmpty)
+    await monitor.poll(read: statusRead("b"), notify: notify)
+    #expect(await notified.uris == [builds])
+
+    await monitor.unsubscribe(builds)
+    #expect(await monitor.subscribed.isEmpty)
+    try await monitor.subscribe(builds)
+    await monitor.poll(read: statusRead("c"), notify: notify)
+    #expect(await notified.uris == [builds])
+}
+
+@Test("A listen filter is narrowed to the watched resources, and a failed read is skipped")
+func monitorListenAndFailures() async throws {
+    let builds = "asc://apps/123/builds"
+    let monitor = try StatusMonitor(builds)
+    let filter = await monitor.authorize(SubscriptionFilter(resourceSubscriptions: [builds, "asc://apps/9/builds"]))
+    #expect(filter.resourceSubscriptions == [builds])
+    #expect(await monitor.subscribed == [builds])
+    await #expect(throws: MCPError.self) { try await monitor.subscribe("asc://apps/9/builds") }
+
+    let notified = Recorder()
+    let notify: StatusMonitor.Notifier = { await notified.record($0) }
+    let offline: StatusMonitor.Reader = { _ in throw ASCError.invalidConfiguration(reason: "offline") }
+    await monitor.poll(read: offline, notify: notify)
+    await monitor.poll(read: statusRead("a"), notify: notify)
+    await monitor.poll(read: statusRead("b"), notify: notify)
+    #expect(await notified.uris == [builds])
+}

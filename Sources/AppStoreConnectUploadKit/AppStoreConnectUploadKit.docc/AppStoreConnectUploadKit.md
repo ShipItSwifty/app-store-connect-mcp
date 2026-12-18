@@ -5,7 +5,7 @@ Upload signed IPA files to App Store Connect on macOS and resolve their build ID
 ## Overview
 
 Add `.product(name: "AppStoreConnectUploadKit", package: "app-store-connect-mcp")`
-alongside the core library in your target. This library requires macOS 15 or later,
+alongside the core library in your target. This library requires macOS 26 or later,
 Swift 6.3 or later, and an Xcode installation providing `xcrun altool` and
 `PlistBuddy`. Supply an exported, signed IPA and API credentials permitted to upload
 the app's builds.

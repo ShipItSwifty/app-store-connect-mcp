@@ -20,10 +20,10 @@ Three products:
 
 ## Install (library)
 
-**Requires Swift 6.3+** (macOS 15+ / Linux).
+**Requires Swift 6.3+** (macOS 26+ / Linux).
 
 ```swift
-.package(url: "https://github.com/ShipItSwifty/app-store-connect-mcp.git", from: "0.4.0"),
+.package(url: "https://github.com/ShipItSwifty/app-store-connect-mcp.git", from: "0.5.0"),
 ```
 
 ```swift
@@ -137,8 +137,13 @@ Then ask your agent things like:
 
 | MCP feature | What this server provides |
 |---|---|
-| **Tools** | 38 read-only `asc_*` tools (below), all advertised with `readOnlyHint: true`, plus 10 write tools only when writes are enabled. |
+| **Tools** | 38 read-only `asc_*` tools (below), all advertised with `readOnlyHint: true`, plus 10 write tools only when writes are enabled, and `asc_summarize_on_device` when `ASC_ENABLE_LOCAL_MODEL` is set. |
+| **Resources** | App, build, submission and TestFlight state as `asc://` URIs ([below](#resources)), with up to four of them watchable through `ASC_WATCH_URIS`. |
 | **Prompts** | Five investigation playbooks (below) — in Claude Code they appear as `/mcp__app-store-connect__<name>`. |
+| **Completions** | App ids and bundle ids for prompt arguments and resource templates, from the key's app list. |
+| **Tasks** | The slow CI-log and analytics tools can run as background tasks for a client that asks, and report progress either way. |
+| **Skills** | The plugin's skills, served by the server itself so a host can discover them without the plugin. |
+| **MCP Apps view** | A compact report view for the CI failure, submission and TestFlight tools, for hosts that render views. Every result also carries the same data as text. |
 | **Instructions** | A short guide sent by `server/discover` (MCP 2) or `initialize` (legacy): where to start, which tool collapses a multi-call walk into one, and the rate-limit budget. |
 
 ### Claude plugin
@@ -164,7 +169,7 @@ The local plugin targets Claude Code; Claude chat needs a separately hosted conn
 
 ### Install
 
-**Homebrew** (macOS and Linux) — from the [ShipItSwifty tap](https://github.com/ShipItSwifty/homebrew-tap):
+**Homebrew** (macOS 26 or later, and Linux) — from the [ShipItSwifty tap](https://github.com/ShipItSwifty/homebrew-tap):
 
 ```bash
 brew install ShipItSwifty/tap/app-store-connect-mcp
@@ -188,10 +193,11 @@ Set these environment variables (same names as `altool` / Fastlane):
 | `ASC_PRIVATE_KEY` | one of these two | The raw `.p8` PEM contents |
 | `ASC_VENDOR_NUMBER` | no | Default vendor number for `asc_sales_report` |
 | `ASC_ENABLE_WRITES` | no | `1` / `true` / `yes` advertises the [write tools](#writes-opt-in); anything else keeps the server read-only |
-| `ASC_CONFIRM_WRITES` | no | With writes enabled, set to `1` to require a trusted client to confirm each write through form elicitation. Approval expires after five minutes. Unsupported clients cannot write. |
-| `ASC_WATCH_URIS` | no | Comma-separated list of up to four concrete builds, submission-status or TestFlight resource URIs. Polls every five minutes for the lifetime of the stdio server, even without listeners. Unset by default. |
-| `ASC_ENABLE_SAMPLING` | no | Set to `1` to expose `asc_summarize_with_client`. Only pass redacted excerpts approved for the host model, which may run remotely. Sampling is deprecated by MCP and may be unavailable. |
-| `ASC_ENABLE_LOCAL_MODEL` | no | Set to `1` to offer `asc_summarize_on_device` on macOS 26 or later when Apple Intelligence is available. Uses a fresh session for each excerpt and never falls back to client sampling. |
+| `ASC_CONFIRM_WRITES` | no | With writes enabled, `1` / `true` / `yes` requires the client to confirm each write through form elicitation; `0` / `false` / `no` or empty leave it off, and any other value stops startup. Approval expires after five minutes. Clients without form elicitation cannot write. |
+| `ASC_WATCH_URIS` | no | Comma-separated list of up to four concrete builds, submission-status or TestFlight resource URIs (stdio only). Each is read every five minutes while a client is subscribed to it, and subscribers are told when it changes. Unset by default. |
+| `ASC_ENABLE_LOCAL_MODEL` | no | Set to `1` to offer `asc_summarize_on_device` when Apple Intelligence is available. Uses a fresh session for each excerpt, and the excerpt never leaves the Mac. |
+
+The local HTTP host has its own variables; see [Optional local HTTP transport](#optional-local-http-transport).
 
 Credentials are read on the first tool call, not at startup, so the server starts (and
 lists its tools) without them; a call made with them missing returns an error naming the
@@ -486,6 +492,36 @@ raw config):
 > Linuxbrew use `/usr/local/bin` and `/home/linuxbrew/.linuxbrew/bin` respectively —
 > confirm with `which app-store-connect-mcp`.
 
+### Optional local HTTP transport
+
+Set `ASC_HTTP_PORT` (1024–65535) to replace stdio with a stateless MCP 2026-07-28
+listener at `http://127.0.0.1:<port>/mcp`. It serves only that revision, so a client that
+still connects with `initialize` (MCP 2025-11-25 and earlier) must use stdio. Use a
+dedicated read-only Apple key. Writes, polling and model tools must be disabled, and the
+server refuses to start otherwise. Keep this listener on the local machine. It uses
+cleartext loopback HTTP and is intended for a single trusted user.
+
+Configure an existing OAuth authorization server with the following environment variables.
+
+- `ASC_OAUTH_ISSUER` is its HTTPS issuer identifier.
+- `ASC_OAUTH_INTROSPECTION_URL` is its HTTPS RFC 7662 endpoint.
+- `ASC_OAUTH_INTROSPECTION_BASIC` holds the base64-encoded client credentials for HTTP Basic authentication. Treat it as a secret.
+- `ASC_OAUTH_SUBJECT` selects the only authorized subject.
+
+Introspection must return an active token with matching issuer and subject,
+a future Unix expiration, the exact listener URL as an audience and the
+`asc.read` scope. This grants access to **all reads available to the Apple key**,
+including raw GET requests. Clients can discover the issuer through
+`/.well-known/oauth-protected-resource/mcp`. The server does not issue tokens.
+
+The public server card at `/mcp/server-card` describes the local endpoint,
+version and supported protocol. It omits account data, credentials and tool results.
+
+The listener closes a connection that has not sent a complete request within 30 seconds,
+holds at most 64 connections, and refuses a request body over 4 MiB. A tool call that
+runs longer than 30 seconds is not cut short. `python3 scripts/smoke-http.py <binary>`
+checks the card, the metadata, the bearer challenge, and the origin and path checks.
+
 ### Troubleshooting
 
 | Symptom | Cause |
@@ -510,14 +546,16 @@ modern discovery and the legacy handshake, as CI does.
 ```bash
 swift build
 swift test --enable-code-coverage --no-parallel
-MIN_LINE_COVERAGE=85 scripts/coverage-gate.sh
+MIN_LINE_COVERAGE=88 scripts/coverage-gate.sh
 xcrun swift-format lint --recursive --strict --configuration .swift-format Sources Tests
 python3 scripts/check-plugin.py
 ```
 
 CI runs all five on macOS, plus the downstream consumer check
-(`python3 scripts/check-package-consumer.py`), the MCP smoke test
-(`python3 scripts/smoke-mcp.py <binary>`), and a Linux build and test
+(`python3 scripts/check-package-consumer.py`), the stdio and HTTP smoke tests
+(`python3 scripts/smoke-mcp.py <binary>`, `python3 scripts/smoke-http.py <binary>`), a
+release build of the universal macOS binary checked by `scripts/check-macos-binary.sh`
+(it must link only system libraries), and a Linux build, test and static release build
 (`swift:6.3-noble`). Run the tests with `--no-parallel`: the MCP tool tests share one
 mock response queue.
 
@@ -533,54 +571,34 @@ swift package --allow-writing-to-directory ./docs generate-documentation \
 ### Coverage
 
 CI runs `scripts/coverage-gate.sh` after the macOS test job and **fails the build if
-line coverage drops below the floor** (`MIN_LINE_COVERAGE`, currently `85`; actual is
-~88%). Run it locally the same way:
+line coverage drops below the floor** (`MIN_LINE_COVERAGE`, currently `88`; actual is
+~90%). Run it locally the same way:
 
 ```bash
 swift test --enable-code-coverage --no-parallel
-MIN_LINE_COVERAGE=85 scripts/coverage-gate.sh
+MIN_LINE_COVERAGE=88 scripts/coverage-gate.sh
 ```
 
 Raise the floor as coverage climbs; don't lower it without a deliberate reason.
 
 ## Releasing
 
-Releases are tag-driven. Push a bare-SemVer tag (no `v` prefix) on `main`:
+Releases are tag-driven. First set `ASCMCPVersion.current` and the plugin's
+`plugin.json` `version` to the release version; then push a bare-SemVer tag (no `v`
+prefix) on `main`:
 
 ```bash
-git tag 0.2.0
-git push origin 0.2.0
+git tag 0.5.0
+git push origin 0.5.0
 ```
 
-`.github/workflows/release.yml` then builds the `app-store-connect-mcp` binaries
-(macOS universal + Linux), stamps the version, generates notes from the commit
-history, and publishes a GitHub Release with the artifacts and checksums.
+`.github/workflows/release.yml` then builds and smoke-tests the `app-store-connect-mcp`
+binaries (macOS universal + Linux), stamps the version, generates notes from the merged
+pull requests, and publishes a GitHub Release with the artifacts and checksums. See
+[guides/development.md](guides/development.md#releasing) for the full checklist.
 
 ## License
 
 MIT — see [LICENSE](LICENSE).
 
 See also the [privacy policy](guides/privacy.md) and [terms of service](guides/terms.md).
-
-### Optional local HTTP transport
-
-Set `ASC_HTTP_PORT` (1024–65535) to replace stdio with a stateless MCP 2026-07-28
-listener at `http://127.0.0.1:<port>/mcp`. Use a dedicated read-only Apple key.
-Writes, polling and model tools must be disabled. Keep this listener on the local
-machine. It uses cleartext loopback HTTP and is intended for a single trusted user.
-
-Configure an existing OAuth authorization server with the following environment variables.
-
-- `ASC_OAUTH_ISSUER` is its HTTPS issuer identifier.
-- `ASC_OAUTH_INTROSPECTION_URL` is its HTTPS RFC 7662 endpoint.
-- `ASC_OAUTH_INTROSPECTION_BASIC` holds the base64-encoded client credentials for HTTP Basic authentication. Treat it as a secret.
-- `ASC_OAUTH_SUBJECT` selects the only authorized subject.
-
-Introspection must return an active token with matching issuer and subject,
-a future Unix expiration, the exact listener URL as an audience and the
-`asc.read` scope. This grants access to **all reads available to the Apple key**,
-including raw GET requests. Clients can discover the issuer through
-`/.well-known/oauth-protected-resource/mcp`. The server does not issue tokens.
-
-The public server card at `/mcp/server-card` describes the local endpoint,
-version and supported protocol. It omits account data, credentials and tool results.

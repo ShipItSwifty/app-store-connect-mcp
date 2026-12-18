@@ -207,6 +207,17 @@ extension URLSession {
         try await data(for: request, delegate: redirectGuard)
         #endif
     }
+
+    /// Loads `request` without following any redirect, safe to cancel on every platform.
+    ///
+    /// For other modules of this package that send their own requests, such as the MCP
+    /// server's token introspection: the same path as every client request
+    /// (``cancellationSafeData(for:redirectGuard:)``), so a request cancelled as it completes
+    /// cannot deadlock on swift-corelibs-foundation, and no redirect answer can follow the
+    /// cancel. The session needs a serial delegate queue, as `URLSession(configuration:)` has.
+    package func dataRefusingRedirects(for request: URLRequest) async throws -> (Data, URLResponse) {
+        try await cancellationSafeData(for: request, redirectGuard: RedirectGuard(.never))
+    }
 }
 
 #if canImport(FoundationNetworking)

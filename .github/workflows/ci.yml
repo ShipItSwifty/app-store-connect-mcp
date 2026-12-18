@@ -75,8 +75,8 @@ jobs:
       - name: Coverage gate
         env:
           # Line-coverage floor. Raise this as coverage climbs; never lower it
-          # without a deliberate reason. Current: ~88%.
-          MIN_LINE_COVERAGE: "85"
+          # without a deliberate reason. Current: ~90%.
+          MIN_LINE_COVERAGE: "88"
         run: scripts/coverage-gate.sh
 
       - name: Smoke test MCP binary
@@ -84,12 +84,49 @@ jobs:
           swift build --product app-store-connect-mcp
           BIN=$(swift build --product app-store-connect-mcp --show-bin-path)/app-store-connect-mcp
           python3 scripts/smoke-mcp.py "$BIN"
+          python3 scripts/smoke-http.py "$BIN"
+
+  release-build-macos:
+    name: Release build (macOS universal)
+    needs: lint
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Swift version
+        run: swift --version
+
+      - name: Resolve dependencies
+        run: swift package resolve
+
+      # Mirrors the release workflow, so a release-only failure shows up on a pull request
+      # instead of after a tag: optimised builds, one per architecture, then lipo.
+      - name: Build both architectures
+        run: |
+          mkdir -p slices
+          for arch in arm64 x86_64; do
+            swift build -c release --product app-store-connect-mcp --arch "$arch" --disable-sandbox
+            cp "$(swift build -c release --product app-store-connect-mcp --arch "$arch" --show-bin-path)/app-store-connect-mcp" "slices/$arch"
+          done
+          lipo -create -output app-store-connect-mcp slices/arm64 slices/x86_64
+          lipo -archs app-store-connect-mcp | tr ' ' '\n' | sort | tr '\n' ' ' | grep -qx 'arm64 x86_64 '
+
+      - name: Check linked libraries
+        run: scripts/check-macos-binary.sh app-store-connect-mcp
+
+      - name: Smoke test universal binary
+        run: |
+          python3 scripts/smoke-mcp.py "$PWD/app-store-connect-mcp"
+          python3 scripts/smoke-http.py "$PWD/app-store-connect-mcp"
 
   linux:
     name: Build & Test (Linux)
     needs: lint
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     container:
       image: swift:6.3-noble
     steps:
@@ -114,7 +151,7 @@ jobs:
 
       - name: Build (AppStoreConnectKit + MCP server)
         run: |
-          swift build --product AppStoreConnectKit
+          swift build --target AppStoreConnectKit
           swift build --product app-store-connect-mcp
 
       - name: Install zip
@@ -122,3 +159,11 @@ jobs:
 
       - name: Test
         run: swift test --enable-code-coverage --no-parallel
+
+      - name: Build static release binary
+        run: swift build -c release --product app-store-connect-mcp --static-swift-stdlib
+
+      - name: Smoke test static binary
+        run: |
+          python3 scripts/smoke-mcp.py "$PWD/.build/release/app-store-connect-mcp"
+          python3 scripts/smoke-http.py "$PWD/.build/release/app-store-connect-mcp"

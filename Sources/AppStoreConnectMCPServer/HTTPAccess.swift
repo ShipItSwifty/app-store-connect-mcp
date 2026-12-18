@@ -6,26 +6,24 @@ import MCP
 import FoundationNetworking
 #endif
 
-private final class RejectRedirects: NSObject, URLSessionTaskDelegate {
-    func urlSession(
-        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
-    ) {
-        completionHandler(nil)
-    }
-}
-
+/// The local HTTP host's access rule: OAuth bearer tokens, checked by RFC 7662 introspection.
 struct HTTPAccess: Sendable {
+    /// Sends the introspection request and returns its answer. Tests substitute a stub.
+    typealias Introspect = @Sendable (URLRequest) async throws -> (Data, URLResponse)
+
     let port: Int
     let endpoint: URL
     let issuer: URL
     let introspection: URL
     let subject: String
     private let basic: String
+    private let introspect: Introspect
     static let scope = "asc.read"
-    private static let session = URLSession(configuration: .ephemeral, delegate: RejectRedirects(), delegateQueue: nil)
+    /// A session with no session-level delegate and the default serial delegate queue; every
+    /// call refuses redirects through ``URLSession/dataRefusingRedirects(for:)``.
+    private static let session = URLSession(configuration: .ephemeral)
 
-    init(_ env: [String: String]) throws {
+    init(_ env: [String: String], introspect: Introspect? = nil) throws {
         func required(_ key: String) throws -> String {
             guard let value = env[key], !value.isEmpty else {
                 throw ASCError.invalidConfiguration(reason: "Missing \(key) for HTTP mode.")
@@ -39,13 +37,14 @@ struct HTTPAccess: Sendable {
             return url
         }
         guard let number = Int(try required("ASC_HTTP_PORT")), (1024...65535).contains(number),
-            !WriteTools.isEnabled(env), env["ASC_WATCH_URIS"] == nil, env["ASC_ENABLE_SAMPLING"] != "1",
-            env["ASC_ENABLE_LOCAL_MODEL"] != "1"
+            !WriteTools.isEnabled(env), env["ASC_WATCH_URIS"] == nil, env["ASC_ENABLE_LOCAL_MODEL"] != "1",
+            let endpoint = URL(string: "http://127.0.0.1:\(number)/mcp")
         else {
             throw ASCError.invalidConfiguration(reason: "HTTP requires an unprivileged port and read-only mode without watchers or models.")
         }
         port = number
-        endpoint = URL(string: "http://127.0.0.1:\(number)/mcp")!
+        self.endpoint = endpoint
+        self.introspect = introspect ?? { try await Self.session.dataRefusingRedirects(for: $0) }
         issuer = try secureURL("ASC_OAUTH_ISSUER")
         introspection = try secureURL("ASC_OAUTH_INTROSPECTION_URL")
         subject = try required("ASC_OAUTH_SUBJECT")
@@ -84,7 +83,7 @@ struct HTTPAccess: Sendable {
                 request.setValue("Basic " + basic, forHTTPHeaderField: "Authorization")
                 request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
                 request.httpBody = Data("token=\(encoded)&token_type_hint=access_token".utf8)
-                guard let (body, response) = try? await Self.session.data(for: request),
+                guard let (body, response) = try? await introspect(request),
                     (response as? HTTPURLResponse)?.statusCode == 200
                 else { return .invalidToken() }
                 return verify(body)
