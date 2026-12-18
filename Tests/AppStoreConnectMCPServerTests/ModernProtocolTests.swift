@@ -326,3 +326,19 @@ func backgroundAnalysis() async throws {
     await client.disconnect()
     await server.stop()
 }
+
+@Test("Prompt and template completions reuse one app catalog")
+func appCompletions() async throws {
+    let catalog = AppCompletions()
+    let client = makeMockMCPClient([
+        jsonCanned([
+            "data": [
+                ["id": "123", "type": "apps", "attributes": ["bundleId": "com.example.app"]]
+            ]
+        ])
+    ])
+    let bundles = try await catalog.values(argument: "bundle_id", prefix: "COM.EXAMPLE.", makeClient: { client })
+    #expect(bundles.completion.values == ["com.example.app"])
+    let apps = try await catalog.values(argument: "app_id", prefix: "12", makeClient: { client })
+    #expect(apps.completion.values == ["123"])
+}
