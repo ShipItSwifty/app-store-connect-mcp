@@ -88,6 +88,10 @@ struct AppStoreConnectMCP {
             try ServerPrompts.get(name: params.name, arguments: params.arguments ?? [:])
         }
 
+        await server.serveTasks(
+            with: TaskManager(configuration: [
+                .maximumActiveTasks(4), .defaultTimeToLive(.seconds(600)), .maximumTimeToLive(.seconds(600)),
+            ]))
         let confirmations =
             WriteTools.isEnabled() && ProcessInfo.processInfo.environment["ASC_CONFIRM_WRITES"] == "1"
             ? WriteConfirmation() : nil
@@ -98,17 +102,18 @@ struct AppStoreConnectMCP {
                 {
                     return response
                 }
-                return try await ToolArguments.$request.withValue(context) {
-                    try await CITools.call(name: params.name, arguments: params.arguments ?? [:], makeClient: makeClient)
+                if ToolSpec.backgroundTools.contains(params.name) {
+                    return try await context.runAsTask { task in
+                        try await ToolArguments.$task.withValue(task) {
+                            try await runTool(params, makeClient: makeClient)
+                        }
+                    }
                 }
+                return try await runTool(params, makeClient: makeClient)
             } catch is CancellationError {
                 throw CancellationError()
-            } catch let error as ASCError {
-                try Task.checkCancellation()
-                return .init(content: [.text("App Store Connect error: \(error.localizedDescription)")], isError: true)
             } catch {
-                try Task.checkCancellation()
-                return .init(content: [.text("Error: \(error.localizedDescription)")], isError: true)
+                return .error(error.localizedDescription)
             }
         }
 
@@ -117,6 +122,21 @@ struct AppStoreConnectMCP {
         }
         await server.serveSkills(skills, listsInResources: false)
         return server
+    }
+
+    private static func runTool(_ params: CallTool.Parameters, makeClient: @escaping CITools.ClientProvider) async throws -> CallTool.Result
+    {
+        do {
+            return try await CITools.call(name: params.name, arguments: params.arguments ?? [:], makeClient: makeClient)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as ASCError {
+            try Task.checkCancellation()
+            return .init(content: [.text("App Store Connect error: \(error.localizedDescription)")], isError: true)
+        } catch {
+            try Task.checkCancellation()
+            return .init(content: [.text("Error: \(error.localizedDescription)")], isError: true)
+        }
     }
 
     static let usage = """
