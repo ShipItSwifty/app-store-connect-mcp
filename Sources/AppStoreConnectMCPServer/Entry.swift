@@ -74,8 +74,9 @@ struct AppStoreConnectMCP {
         await monitor?.register(on: server)
         await AppCompletions.register(on: server, makeClient: makeClient)
         let sampling = ProcessInfo.processInfo.environment["ASC_ENABLE_SAMPLING"] == "1"
+        let local = LocalSummary.available(enabled: ProcessInfo.processInfo.environment["ASC_ENABLE_LOCAL_MODEL"] == "1")
         await server.setHandler(for: ListTools.self) { _, _ in
-            .init(tools: CITools.all + (sampling ? [DiagnosticSummary.sampling] : []))
+            .init(tools: CITools.all + (sampling ? [DiagnosticSummary.sampling] : []) + (local ? [LocalSummary.tool] : []))
         }
 
         await server.setHandler(for: ListResources.self) { _, _ in
@@ -106,6 +107,7 @@ struct AppStoreConnectMCP {
             ? WriteConfirmation() : nil
         await server.setHandler(for: CallTool.self) { params, context in
             do {
+                if local, params.name == LocalSummary.tool.name { return try await LocalSummary.summarize(params) }
                 if sampling, params.name == DiagnosticSummary.sampling.name {
                     return try DiagnosticSummary.sample(params, supported: context.clientCapabilities?.sampling != nil)
                 }
