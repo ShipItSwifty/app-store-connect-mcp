@@ -380,7 +380,7 @@ struct ToolSpec: Sendable {
             schema["required"] = .array(required)
         }
 
-        return Tool(
+        var tool = Tool(
             name: name,
             description: description,
             inputSchema: .object(schema),
@@ -396,6 +396,8 @@ struct ToolSpec: Sendable {
             outputSchema: outputSchema,
             execution: Self.backgroundTools.contains(name) ? .taskOptional : nil
         )
+        if ReportView.tools.contains(name) { tool.ui = UIToolMetadata(resourceURI: ReportView.uri) }
+        return tool
     }
 }
 

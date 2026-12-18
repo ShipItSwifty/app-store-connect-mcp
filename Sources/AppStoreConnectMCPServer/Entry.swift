@@ -123,6 +123,7 @@ struct AppStoreConnectMCP {
             try SkillPackage(path: name, files: ["SKILL.md": Data(text.utf8)])
         }
         await server.serveSkills(skills, listsInResources: false)
+        try await server.serveAppResources([ReportView.resource()], listsInResources: false)
         return server
     }
 
