@@ -33,7 +33,7 @@ struct AppStoreConnectMCP {
         var log = Logger(label: "app-store-connect-mcp")
         log.logLevel = .info
 
-        let server = await makeServer()
+        let server = try await makeServer()
 
         let transport = StdioTransport(logger: log)
         try await server.start(transport: transport)
@@ -45,7 +45,7 @@ struct AppStoreConnectMCP {
     }
 
     /// Shared registration for the executable and wire-protocol checks.
-    static func makeServer(makeClient: @escaping CITools.ClientProvider = CITools.defaultClient) async -> Server {
+    static func makeServer(makeClient: @escaping CITools.ClientProvider = CITools.defaultClient) async throws -> Server {
         let server = Server(
             info: .init(name: "app-store-connect-mcp", version: ASCMCPVersion.current, title: "App Store Connect"),
             instructions: ServerInstructions.text,
@@ -96,6 +96,10 @@ struct AppStoreConnectMCP {
             }
         }
 
+        let skills = try embeddedSkills.map { name, text in
+            try SkillPackage(path: name, files: ["SKILL.md": Data(text.utf8)])
+        }
+        await server.serveSkills(skills, listsInResources: false)
         return server
     }
 
