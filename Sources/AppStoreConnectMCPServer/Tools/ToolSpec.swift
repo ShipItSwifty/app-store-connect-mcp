@@ -79,11 +79,11 @@ struct ToolArgument: Sendable {
 /// an integral number for a string, and `"true"` or `"false"` for a boolean. `null`
 /// and an empty string both mean "not provided".
 struct ToolArguments: Sendable {
-    @TaskLocal static var request: Server.HandlerContext?
+    @TaskLocal static var task: TaskContext?
 
     func progress(_ step: Double, _ message: String) async throws {
         try Task.checkCancellation()
-        try await Self.request?.reportProgress(step, message: message)
+        try await Self.task?.reportProgress(step, message: message)
     }
 
     private let values: [String: Value]
@@ -357,6 +357,11 @@ struct ToolSpec: Sendable {
     }
 
     /// The MCP tool advertised to the host, with its schema generated from ``arguments``.
+    static let backgroundTools: Set<String> = [
+        "asc_ci_failure_report", "asc_ci_failure_report_with_logs", "asc_ci_latest_failure", "asc_ci_analyze_log",
+        "asc_get_analytics_report", "asc_list_analytics_reports",
+    ]
+
     var tool: Tool {
         let properties: [String: Value] = Dictionary(
             uniqueKeysWithValues: arguments.map { argument in
@@ -388,7 +393,8 @@ struct ToolSpec: Sendable {
                 // Every tool talks to Apple's servers, whose state this server does not own.
                 openWorldHint: true
             ),
-            outputSchema: outputSchema
+            outputSchema: outputSchema,
+            execution: Self.backgroundTools.contains(name) ? .taskOptional : nil
         )
     }
 }
