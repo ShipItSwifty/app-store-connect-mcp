@@ -57,7 +57,7 @@ struct AppStoreConnectMCP {
         monitor: StatusMonitor? = nil, http: Bool = false, makeClient: @escaping CITools.ClientProvider = CITools.defaultClient
     ) async throws -> Server {
         let server = Server(
-            info: .init(name: "app-store-connect-mcp", version: ASCMCPVersion.current, title: "App Store Connect"),
+            info: http ? HTTPHost.info : .init(name: "app-store-connect-mcp", version: ASCMCPVersion.current, title: "App Store Connect"),
             instructions: ServerInstructions.text,
             capabilities: .init(
                 completions: .init(),

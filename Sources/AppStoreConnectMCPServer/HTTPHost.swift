@@ -5,11 +5,19 @@ import NIOHTTP1
 import NIOPosix
 
 struct HTTPHost: Sendable {
+    static let info = Implementation(
+        name: "io.github.shipitswifty/app-store-connect-mcp", version: ASCMCPVersion.current, title: "App Store Connect")
+    let card: ServerCardResponder
     let access: HTTPAccess
     let transport: StatelessHTTPServerTransport
     let metadata: ProtectedResourceMetadataResponder
 
-    init(access: HTTPAccess) {
+    init(access: HTTPAccess) throws {
+        card = try ServerCardResponder(
+            card: ServerCard(
+                info: Self.info, endpoint: access.endpoint, protocolVersions: Version.stateless,
+                description: "Read App Store Connect and Xcode Cloud status through a local OAuth-protected server."),
+            endpointPath: "/mcp")
         self.access = access
         transport = StatelessHTTPServerTransport(validators: [
             OriginValidator.localhost(port: access.port), access.validator(),
@@ -22,6 +30,7 @@ struct HTTPHost: Sendable {
     }
 
     func route(_ request: MCP.HTTPRequest) async -> MCP.HTTPResponse {
+        if let response = card.response(to: request) { return response }
         if let response = metadata.response(to: request) { return response }
         guard request.path == "/mcp" else { return .init(statusCode: 404, headers: [:], body: .empty) }
         return await transport.handleRequest(request)

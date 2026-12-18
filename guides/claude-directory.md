@@ -41,7 +41,7 @@ Anthropic's [platform support table](https://claude.com/docs/plugins/platform-su
 
 For chat support, a separate hosted HTTPS Streamable HTTP service is needed, with authentication,
 Apple-key onboarding, and an API client/cache isolated for each account. The current executable
-uses one API key per process and has no HTTP listener; do not deploy it as a shared account service.
+uses one API key per process. Its optional HTTP listener binds only to loopback and serves one OAuth subject.
 
 ## Protocol support
 
