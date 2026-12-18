@@ -57,8 +57,8 @@ modern request must include `params._meta` with:
 
 `server/discover` reports supported versions, capabilities, instructions, and
 identity metadata. Ordinary modern results have `resultType: "complete"`;
-cacheable results use `ttlMs: 0` and `cacheScope: "private"` as conservative
-defaults. Older clients continue to use `initialize` and their existing response
+private list caches last five minutes for tools and resources and thirty minutes
+for prompts and templates. Reads and discovery stay uncached. Older clients continue to use `initialize` and their existing response
 shapes. Strict legacy clients must wait for initialization to complete.
 
 The executable uses the [MCP Swift SDK](https://github.com/modelcontextprotocol/swift-sdk)
