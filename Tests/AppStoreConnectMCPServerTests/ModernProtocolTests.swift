@@ -342,3 +342,13 @@ func appCompletions() async throws {
     let apps = try await catalog.values(argument: "app_id", prefix: "12", makeClient: { client })
     #expect(apps.completion.values == ["123"])
 }
+
+@Test("Report views are readable by URI and linked only from report tools")
+func reportViews() async throws {
+    #expect(Set(CITools.all.filter { $0.ui?.resourceURI == ReportView.uri }.map(\.name)) == ReportView.tools)
+    try await withWireServer { wire, _ in
+        let response = try await wire.call("resources/read", params: ["uri": .string(ReportView.uri)])
+        let view = try #require(response["result"]?.objectValue?["contents"]?.arrayValue?.first?.objectValue)
+        #expect(view["text"]?.stringValue == ReportView.html)
+    }
+}
