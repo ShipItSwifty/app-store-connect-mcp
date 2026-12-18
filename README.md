@@ -581,3 +581,6 @@ a future Unix expiration, the exact listener URL as an audience and the
 `asc.read` scope. This grants access to **all reads available to the Apple key**,
 including raw GET requests. Clients can discover the issuer through
 `/.well-known/oauth-protected-resource/mcp`. The server does not issue tokens.
+
+The public server card at `/mcp/server-card` describes the local endpoint,
+version and supported protocol. It omits account data, credentials and tool results.

@@ -42,6 +42,21 @@ struct HTTPHostTests {
         }
     }
 
+    @Test func publicCard() async throws {
+        let host = try HTTPHost(access: HTTPAccess(environment))
+        let response = await host.route(.init(method: "GET", path: "/mcp/server-card"))
+        #expect(response.statusCode == 200)
+        guard case .data(let body) = response.body else {
+            Issue.record("Missing server card")
+            return
+        }
+        let card = try JSONDecoder().decode(ServerCard.self, from: body)
+        try card.validate()
+        #expect(card.name == HTTPHost.info.name)
+        #expect(card.version == ASCMCPVersion.current)
+        #expect(!String(decoding: body, as: UTF8.self).contains("auth.example.test"))
+    }
+
     @Test func discoveryAndChallenge() async throws {
         let host = try HTTPHost(access: HTTPAccess(environment))
         let metadata = await host.route(.init(method: "GET", path: "/.well-known/oauth-protected-resource/mcp"))
