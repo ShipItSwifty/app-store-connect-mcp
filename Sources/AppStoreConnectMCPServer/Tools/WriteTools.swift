@@ -22,6 +22,27 @@ enum WriteTools {
         return ["1", "true", "yes"].contains(raw)
     }
 
+    /// The environment variable that asks the client to confirm each write.
+    static let confirmVariable = "ASC_CONFIRM_WRITES"
+
+    /// Whether every enabled write needs the user's confirmation, set by `ASC_CONFIRM_WRITES`.
+    ///
+    /// Accepts the spellings ``isEnabled(_:)`` does: `1`, `true`, or `yes` turn it on, in any
+    /// case, and `0`, `false`, `no`, an empty value, or no variable leave it off. Any other
+    /// value throws: this switch narrows what a write may do, so reading a typo as off would
+    /// run writes unconfirmed for someone who believed they were guarded.
+    static func confirmationRequired(_ environment: [String: String] = ProcessInfo.processInfo.environment) throws -> Bool {
+        guard let raw = environment[confirmVariable]?.trimmingCharacters(in: .whitespaces).lowercased(), !raw.isEmpty
+        else { return false }
+        switch raw {
+        case "1", "true", "yes": return true
+        case "0", "false", "no": return false
+        default:
+            throw ASCError.invalidConfiguration(
+                reason: "\(confirmVariable) must be 1, true, yes, 0, false or no; got '\(raw)'.")
+        }
+    }
+
     /// The message a disabled write tool answers with — it names the variable rather
     /// than leaving the caller to guess why a tool it can see refuses to run.
     static func disabledMessage(for name: String) -> String {

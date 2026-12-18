@@ -1,6 +1,10 @@
 import Foundation
 import MCP
 
+/// Asks the client to confirm each write through form elicitation (`ASC_CONFIRM_WRITES`).
+///
+/// A confirmation is single-use and bound to the tool and its exact arguments, so an approval
+/// cannot be replayed or carried over to a different write. It expires after ``lifetime``.
 actor WriteConfirmation {
     private struct Pending {
         let name: String
@@ -9,6 +13,13 @@ actor WriteConfirmation {
     }
 
     private var pending: [String: Pending] = [:]
+
+    /// How long a confirmation request stays answerable.
+    let lifetime: Duration
+
+    init(lifetime: Duration = .seconds(300)) {
+        self.lifetime = lifetime
+    }
 
     func check(_ call: CallTool.Parameters, supported: Bool) throws -> CallTool.Result? {
         guard supported else { return .error("Write confirmation requires a client with form elicitation.") }
@@ -27,7 +38,7 @@ actor WriteConfirmation {
         encoder.outputFormatting = [.sortedKeys]
         let details = String(decoding: try encoder.encode(args), as: UTF8.self)
         let id = UUID().uuidString
-        pending[id] = Pending(name: call.name, arguments: args, expires: .now.advanced(by: .seconds(300)))
+        pending[id] = Pending(name: call.name, arguments: args, expires: .now.advanced(by: lifetime))
         return .inputRequired(
             .requests(
                 [

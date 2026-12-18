@@ -5,7 +5,7 @@ import PackageDescription
 
 let package = Package(
     name: "app-store-connect-mcp",
-    platforms: [.macOS(.v15)],
+    platforms: [.macOS(.v26)],
     products: [
         // Cross-platform App Store Connect API client, auth, DTOs, and the Xcode Cloud read API.
         .library(name: "AppStoreConnectKit", targets: ["AppStoreConnectKit"]),
@@ -21,7 +21,7 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-log", from: "1.15.1"),
         .package(url: "https://github.com/maniramezan/SwiftyShell.git", from: "0.7.0"),
         .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", from: "1.0.0"),
-        .package(url: "https://github.com/apple/swift-nio.git", from: "2.106.1"),
+        .package(url: "https://github.com/apple/swift-nio.git", from: "2.65.0"),
         // Documentation only; contributes no code to any product.
         .package(url: "https://github.com/apple/swift-docc-plugin", from: "1.5.0"),
     ],
@@ -80,6 +80,9 @@ let package = Package(
                 "AppStoreConnectMCPServer",
                 "AppStoreConnectKit",
                 .product(name: "MCP", package: "swift-sdk"),
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "Logging", package: "swift-log"),
             ]
         ),
     ],

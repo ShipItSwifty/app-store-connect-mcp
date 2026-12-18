@@ -77,6 +77,13 @@ naming the variable rather than "unknown tool".
 | `asc_add_build_to_beta_group` | `beta_group_id`, `build_id` | makes a build available to a TestFlight group; external groups still need beta app review |
 | `asc_invite_beta_tester` | `email`, `beta_group_id`, `first_name?`, `last_name?` | adds a tester to a group — **sends them a TestFlight invitation email** |
 
+**On-device summary (opt-in)**
+
+With `ASC_ENABLE_LOCAL_MODEL=1` on a Mac where Apple Intelligence is available, the
+server also lists `asc_summarize_on_device` (`excerpt`, at most 4,000 characters). It asks
+Apple's on-device model to explain a diagnostic excerpt the agent passes in, such as a
+log section; the excerpt never leaves the Mac, and there is no fallback to another model.
+
 The server does no analysis of its own beyond normalization (`CIFailureReport`, `CILatestFailure`, `CILogParser`, `AppStoreSubmissionService`) — the calling agent reasons over the data. When a response leaves the App Store Connect hourly rate limit within 10 points of its throttle threshold, an extra text block is appended warning that further calls may stall.
 
 Each tool is one `ToolSpec` that carries both its JSON Schema and its handler, so the

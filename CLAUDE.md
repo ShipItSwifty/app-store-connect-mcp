@@ -7,11 +7,17 @@ macOS + Linux), `AppStoreConnectUploadKit` (macOS-only IPA upload), and the
 
 ## Toolchain
 
-`swift-tools-version: 6.3`, language mode 6, macOS 15+. Both CI legs (the `macos-26`
+`swift-tools-version: 6.3`, language mode 6, macOS 26+. Both CI legs (the `macos-26`
 runner and the `swift:6.3-noble` container) are on 6.3.3, so the manifest's floor and
 CI's toolchain are the same version — bumping tools-version past what the Linux
 container image provides breaks the build at manifest-parse time, before any
 diagnostic you'd recognise.
+
+**The macOS floor is 26 for the whole package, on purpose.** The MCP SDK's graph
+(swift-nio `ByteBuffer`, swift-collections `Deque`) uses `Span`; built for an older macOS,
+the binary links `@rpath/libswiftCompatibilitySpan.dylib`, which only the build machine's
+toolchain provides, so the Homebrew binary would not launch. `scripts/check-macos-binary.sh`
+fails CI and the release when the binary links anything outside `/usr/lib` and `/System`.
 
 ## Conventions
 
@@ -29,14 +35,16 @@ diagnostic you'd recognise.
 ```bash
 swift build
 swift test --enable-code-coverage --no-parallel
-MIN_LINE_COVERAGE=85 scripts/coverage-gate.sh
+MIN_LINE_COVERAGE=88 scripts/coverage-gate.sh
 xcrun swift-format lint --recursive --strict --configuration .swift-format Sources Tests
 python3 scripts/check-plugin.py
 ```
 
-CI runs all five plus the downstream consumer check, the MCP smoke test, and a Linux
-build. The coverage floor is a ratchet: raise it as
-coverage climbs, don't lower it without a reason.
+CI runs all five plus the downstream consumer check, the stdio and HTTP smoke tests
+(`scripts/smoke-mcp.py`, `scripts/smoke-http.py`), a universal macOS release build
+checked by `scripts/check-macos-binary.sh`, and a Linux build, test and static release
+build. The coverage floor is a ratchet: raise it as coverage climbs, don't lower it
+without a reason.
 
 ## Things that will bite you
 
@@ -157,4 +165,25 @@ coverage climbs, don't lower it without a reason.
   catalog whose every tool is `readOnlyHint: true`, which is what lets a host
   auto-approve a whole investigation. Anything that mutates belongs in `WriteTools`
   with `isReadOnly: false`; dispatch answers a disabled write tool by naming the
-  environment variable rather than "unknown tool".
+  environment variable rather than "unknown tool". A name the server has never served is
+  a JSON-RPC `-32602`, not a tool result (`CITools.isKnown`).
+- `Entry.swift` — `AppStoreConnectMCP.makeServer(environment:monitor:http:makeClient:)`
+  registers everything; pass `environment` in tests instead of touching the process's.
+  `main` turns a startup error into one stderr line and exit 1. `ASC_CONFIRM_WRITES` takes
+  the write switch's spellings and refuses anything else (`WriteTools.confirmationRequired`):
+  a typo must not silently turn the guard off.
+- `HTTPHost.swift` / `HTTPAccess.swift` — the read-only loopback host (`ASC_HTTP_PORT`):
+  stateless 2026-07-28 only, OAuth bearer tokens checked by RFC 7662 introspection, a
+  30-second request deadline, 64 connections, 4 MiB bodies. Introspection goes through
+  `URLSession.dataRefusingRedirects(for:)` (`package` access in the Kit) for the same
+  Linux cancellation reasons as every client request; tests stub it (`HTTPAccess(_:introspect:)`).
+- `StatusMonitor.swift` — `ASC_WATCH_URIS`: reads only resources a client subscribed to
+  (each read costs rate-limit budget), once on the first subscription so a change before the
+  next poll is reported. A read that outlives its subscription is discarded (`generations`).
+  The SDK reports no end of a `subscriptions/listen` stream, so those URIs stay polled for
+  the life of the process.
+- `WriteConfirmation.swift` (elicitation round trip, single-use, bound to the exact
+  arguments), `AppCompletions.swift` (app/bundle id completions), `ReportView.swift` (the
+  MCP Apps view; the SDK has no View-Host bridge, the HTML speaks `ui/*` itself) and
+  `LocalSummary.swift` (Foundation Models, opt-in). MCP client sampling is deprecated
+  (SEP-2577) and was removed before 0.5.0; don't add tools that depend on it.

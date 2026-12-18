@@ -7,11 +7,11 @@ Create a client from an App Store Connect API key and choose how requests retry.
 Add the library product to your Swift package:
 
 ```swift
-.package(url: "https://github.com/ShipItSwifty/app-store-connect-mcp.git", from: "0.4.0")
+.package(url: "https://github.com/ShipItSwifty/app-store-connect-mcp.git", from: "0.5.0")
 ```
 
 Your target needs `.product(name: "AppStoreConnectKit", package: "app-store-connect-mcp")`.
-The package requires Swift 6.3 or later and supports macOS 15 or later and Linux.
+The package requires Swift 6.3 or later and supports macOS 26 or later and Linux.
 
 Set `ASC_KEY_ID`, `ASC_ISSUER_ID`, and `ASC_PRIVATE_KEY_PATH` to the matching `.p8`
 file. Alternatively, provide the PEM contents through `ASC_PRIVATE_KEY`.

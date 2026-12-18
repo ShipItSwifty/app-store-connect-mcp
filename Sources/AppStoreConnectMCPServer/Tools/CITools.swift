@@ -325,6 +325,11 @@ enum CITools {
         uniqueKeysWithValues: specs.map { ($0.name, $0) }
     )
 
+    /// Whether `name` is a tool this server serves, or a write tool that is switched off.
+    static func isKnown(_ name: String) -> Bool {
+        specsByName[name] != nil || WriteTools.specsByName[name] != nil
+    }
+
     // MARK: - Dispatch
 
     /// Runs a tool, then appends a rate-limit heads-up block when the last client
