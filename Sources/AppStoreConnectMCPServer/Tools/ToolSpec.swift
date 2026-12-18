@@ -79,6 +79,13 @@ struct ToolArgument: Sendable {
 /// an integral number for a string, and `"true"` or `"false"` for a boolean. `null`
 /// and an empty string both mean "not provided".
 struct ToolArguments: Sendable {
+    @TaskLocal static var request: Server.HandlerContext?
+
+    func progress(_ step: Double, _ message: String) async throws {
+        try Task.checkCancellation()
+        try await Self.request?.reportProgress(step, message: message)
+    }
+
     private let values: [String: Value]
 
     init(_ values: [String: Value]) {
