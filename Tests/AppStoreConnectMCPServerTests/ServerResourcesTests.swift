@@ -114,7 +114,7 @@ extension Resource.Content {
 func watchedResources() async throws {
     #expect(throws: (any Error).self) { try StatusMonitor("asc://apps") }
     let uri = "asc://apps/123/builds"
-    let monitor = try StatusMonitor(uri)
+    let monitor = try StatusMonitor(uri, read: offline)
     try await monitor.subscribe(uri)
     #expect(await !monitor.changed(uri, value: ["state": "processing"]))
     #expect(await !monitor.changed(uri, value: ["state": "processing"]))
@@ -126,54 +126,138 @@ private actor Recorder {
     func record(_ uri: String) { uris.append(uri) }
 }
 
-private func statusRead(_ state: String) -> StatusMonitor.Reader {
-    { uri in .init(contents: [.text(#"{"state":"\#(state)"}"#, uri: uri, mimeType: "application/json")]) }
+private let offline: StatusMonitor.Reader = { _ in throw ASCError.invalidConfiguration(reason: "offline") }
+
+/// Stands in for App Store Connect: every read returns `state`, and a read can be held open
+/// until the test releases it, to interleave it with a subscription change.
+private actor StatusSource {
+    private(set) var reads: [String] = []
+    private var state = "a"
+    private var failing = false
+    private var holdNext = false
+    private var held: CheckedContinuation<String, Never>?
+
+    var isHoldingRead: Bool { held != nil }
+
+    func set(_ state: String, failing: Bool = false) {
+        self.state = state
+        self.failing = failing
+    }
+
+    func holdNextRead() { holdNext = true }
+
+    func release(returning state: String) {
+        held?.resume(returning: state)
+        held = nil
+    }
+
+    func read(_ uri: String) async throws -> ReadResource.Result {
+        reads.append(uri)
+        if failing { throw ASCError.invalidConfiguration(reason: "offline") }
+        var value = state
+        if holdNext {
+            holdNext = false
+            value = await withCheckedContinuation { held = $0 }
+        }
+        return .init(contents: [.text(#"{"state":"\#(value)"}"#, uri: uri, mimeType: "application/json")])
+    }
+}
+
+private func makeMonitor(_ uris: [String]) throws -> (StatusMonitor, StatusSource, Recorder, StatusMonitor.Notifier) {
+    let source = StatusSource()
+    let notified = Recorder()
+    let monitor = try StatusMonitor(uris.joined(separator: ","), read: { try await source.read($0) })
+    return (monitor, source, notified, { await notified.record($0) })
 }
 
 @Test("The monitor reads only subscribed resources and notifies when one changes")
 func monitorPolling() async throws {
     let builds = "asc://apps/123/builds"
     let status = "asc://bundles/com.example.app/submission-status"
-    let monitor = try StatusMonitor("\(builds),\(status)")
-    let reads = Recorder()
-    let notified = Recorder()
-    let notify: StatusMonitor.Notifier = { await notified.record($0) }
+    let (monitor, source, notified, notify) = try makeMonitor([builds, status])
 
-    let recordingRead: StatusMonitor.Reader = { uri in
-        await reads.record(uri)
-        return try await statusRead("a")(uri)
-    }
-    await monitor.poll(read: recordingRead, notify: notify)
-    #expect(await reads.uris.isEmpty)
+    await monitor.poll(notify: notify)
+    #expect(await source.reads.isEmpty)
 
     try await monitor.subscribe(builds)
-    await monitor.poll(read: statusRead("a"), notify: notify)
-    await monitor.poll(read: statusRead("a"), notify: notify)
+    #expect(await source.reads == [builds])
+    await monitor.poll(notify: notify)
     #expect(await notified.uris.isEmpty)
-    await monitor.poll(read: statusRead("b"), notify: notify)
+    await source.set("b")
+    await monitor.poll(notify: notify)
     #expect(await notified.uris == [builds])
 
     await monitor.unsubscribe(builds)
     #expect(await monitor.subscribed.isEmpty)
+    await source.set("c")
     try await monitor.subscribe(builds)
-    await monitor.poll(read: statusRead("c"), notify: notify)
+    await monitor.poll(notify: notify)
     #expect(await notified.uris == [builds])
+    #expect(await source.reads == [builds, builds, builds, builds, builds])
+}
+
+@Test("A change between subscribing and the first poll is reported")
+func monitorBaselineAtSubscription() async throws {
+    let builds = "asc://apps/123/builds"
+    let (monitor, source, notified, notify) = try makeMonitor([builds])
+    try await monitor.subscribe(builds)
+    await source.set("b")
+    await monitor.poll(notify: notify)
+    #expect(await notified.uris == [builds])
+
+    let status = "asc://bundles/com.example.app/submission-status"
+    let (listening, listenSource, listenNotified, listenNotify) = try makeMonitor([status])
+    _ = await listening.authorize(SubscriptionFilter(resourceSubscriptions: [status]))
+    _ = await listening.authorize(SubscriptionFilter(resourceSubscriptions: [status]))
+    #expect(await listenSource.reads == [status])
+    await listenSource.set("b")
+    await listening.poll(notify: listenNotify)
+    #expect(await listenNotified.uris == [status])
+}
+
+@Test("A read that finishes after its subscription ended records nothing")
+func monitorDiscardsExpiredRead() async throws {
+    let builds = "asc://apps/123/builds"
+    let (monitor, source, notified, notify) = try makeMonitor([builds])
+    try await monitor.subscribe(builds)
+
+    await source.holdNextRead()
+    let polling = Task { await monitor.poll(notify: notify) }
+    while await !source.isHoldingRead { await Task.yield() }
+    await monitor.unsubscribe(builds)
+    await source.release(returning: "stale")
+    await polling.value
+
+    await source.set("b")
+    try await monitor.subscribe(builds)
+    await monitor.poll(notify: notify)
+    #expect(await notified.uris.isEmpty)
+
+    await source.holdNextRead()
+    let resubscribing = Task { await monitor.poll(notify: notify) }
+    while await !source.isHoldingRead { await Task.yield() }
+    await monitor.unsubscribe(builds)
+    try await monitor.subscribe(builds)
+    await source.release(returning: "stale")
+    await resubscribing.value
+    await monitor.poll(notify: notify)
+    #expect(await notified.uris.isEmpty)
 }
 
 @Test("A listen filter is narrowed to the watched resources, and a failed read is skipped")
 func monitorListenAndFailures() async throws {
     let builds = "asc://apps/123/builds"
-    let monitor = try StatusMonitor(builds)
+    let (monitor, source, notified, notify) = try makeMonitor([builds])
+    await source.set("a", failing: true)
     let filter = await monitor.authorize(SubscriptionFilter(resourceSubscriptions: [builds, "asc://apps/9/builds"]))
     #expect(filter.resourceSubscriptions == [builds])
     #expect(await monitor.subscribed == [builds])
     await #expect(throws: MCPError.self) { try await monitor.subscribe("asc://apps/9/builds") }
 
-    let notified = Recorder()
-    let notify: StatusMonitor.Notifier = { await notified.record($0) }
-    let offline: StatusMonitor.Reader = { _ in throw ASCError.invalidConfiguration(reason: "offline") }
-    await monitor.poll(read: offline, notify: notify)
-    await monitor.poll(read: statusRead("a"), notify: notify)
-    await monitor.poll(read: statusRead("b"), notify: notify)
+    await monitor.poll(notify: notify)
+    await source.set("a")
+    await monitor.poll(notify: notify)
+    await source.set("b")
+    await monitor.poll(notify: notify)
     #expect(await notified.uris == [builds])
 }

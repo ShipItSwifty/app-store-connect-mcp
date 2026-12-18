@@ -194,7 +194,7 @@ Set these environment variables (same names as `altool` / Fastlane):
 | `ASC_VENDOR_NUMBER` | no | Default vendor number for `asc_sales_report` |
 | `ASC_ENABLE_WRITES` | no | `1` / `true` / `yes` advertises the [write tools](#writes-opt-in); anything else keeps the server read-only |
 | `ASC_CONFIRM_WRITES` | no | With writes enabled, `1` / `true` / `yes` requires the client to confirm each write through form elicitation; `0` / `false` / `no` or empty leave it off, and any other value stops startup. Approval expires after five minutes. Clients without form elicitation cannot write. |
-| `ASC_WATCH_URIS` | no | Comma-separated list of up to four concrete builds, submission-status or TestFlight resource URIs (stdio only). Each is read every five minutes while a client is subscribed to it, and subscribers are told when it changes. Unset by default. |
+| `ASC_WATCH_URIS` | no | Comma-separated list of up to four concrete builds, submission-status or TestFlight resource URIs (stdio only). Each is read when a client subscribes to it and every five minutes while it stays subscribed, and subscribers are told when it changes. Unset by default. |
 | `ASC_ENABLE_LOCAL_MODEL` | no | Set to `1` to offer `asc_summarize_on_device` when Apple Intelligence is available. Uses a fresh session for each excerpt, and the excerpt never leaves the Mac. |
 
 The local HTTP host has its own variables; see [Optional local HTTP transport](#optional-local-http-transport).

@@ -73,9 +73,14 @@ struct HTTPHost: Sendable {
     ///
     /// Stops the server again when the port cannot be bound, so a failed start leaves nothing
     /// running. The caller owns the returned channel and the server's lifetime after a success.
-    func listen(server: Server) async throws -> Channel {
+    ///
+    /// - Parameters:
+    ///   - server: The MCP server to serve.
+    ///   - limiter: Counts open connections; by default one allowing ``maximumConnections``.
+    ///     Tests pass their own to wait for the host to admit or release a connection.
+    func listen(server: Server, limiter: ConnectionLimiter? = nil) async throws -> Channel {
         try await server.start(transport: transport)
-        let limiter = ConnectionLimiter(maximum: maximumConnections)
+        let limiter = limiter ?? ConnectionLimiter(maximum: maximumConnections)
         do {
             return try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
                 .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
@@ -100,15 +105,18 @@ struct ConnectionLimitReached: Error {}
 
 /// Counts open connections so the host can refuse the ones past its limit.
 final class ConnectionLimiter: Sendable {
-    private let open = Mutex(0)
+    private let count = Mutex(0)
     private let maximum: Int
+
+    /// The connections admitted and not yet closed.
+    var open: Int { count.withLock { $0 } }
 
     init(maximum: Int) {
         self.maximum = maximum
     }
 
     func acquire() -> Bool {
-        open.withLock { count in
+        count.withLock { count in
             guard count < maximum else { return false }
             count += 1
             return true
@@ -116,7 +124,7 @@ final class ConnectionLimiter: Sendable {
     }
 
     func release() {
-        open.withLock { $0 -= 1 }
+        count.withLock { $0 -= 1 }
     }
 }
 

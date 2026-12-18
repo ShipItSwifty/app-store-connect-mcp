@@ -83,7 +83,7 @@ private func withLoopbackHost(
     port requestedPort: Int? = nil,
     stub: IntrospectionStub = IntrospectionStub(),
     requestTimeout: TimeAmount? = nil,
-    maximumConnections: Int? = nil,
+    limiter: ConnectionLimiter? = nil,
     _ operation: @Sendable (Int) async throws -> Void
 ) async throws {
     let port: Int
@@ -94,9 +94,8 @@ private func withLoopbackHost(
     }
     var host = try HTTPHost(access: makeAccess(port: port, stub: stub))
     if let requestTimeout { host.requestTimeout = requestTimeout }
-    if let maximumConnections { host.maximumConnections = maximumConnections }
     let server = try await AppStoreConnectMCP.makeServer(environment: [:], http: true) { makeMockMCPClient([]) }
-    let listener = try await host.listen(server: server)
+    let listener = try await host.listen(server: server, limiter: limiter)
     do {
         try await operation(port)
     } catch {
@@ -106,6 +105,17 @@ private func withLoopbackHost(
     }
     try? await listener.close()
     await server.stop()
+}
+
+private struct ConditionTimedOut: Error {}
+
+/// Waits for `condition`, which reads state another thread changes, to hold.
+private func waitUntil(_ condition: () -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(10)
+    while !condition() {
+        guard ContinuousClock.now < deadline else { throw ConditionTimedOut() }
+        try await Task.sleep(for: .milliseconds(5))
+    }
 }
 
 private func connect(to port: Int) async throws -> Channel {
@@ -282,15 +292,18 @@ struct HTTPHostTests {
 
     @Test("Connections past the limit are closed on arrival, and a freed slot is reused", .timeLimit(.minutes(1)))
     func connectionLimit() async throws {
-        try await withLoopbackHost(maximumConnections: 2) { port in
+        let limiter = ConnectionLimiter(maximum: 2)
+        try await withLoopbackHost(limiter: limiter) { port in
             let first = try await connect(to: port)
             let second = try await connect(to: port)
+            try await waitUntil { limiter.open == 2 }
             let third = try await connect(to: port)
             try await third.closeFuture.get()
             #expect(first.isActive)
             #expect(second.isActive)
+            #expect(limiter.open == 2)
             try await first.close()
-            try await Task.sleep(for: .milliseconds(100))
+            try await waitUntil { limiter.open == 1 }
             let served = try await post(port: port)
             #expect(served.status == 200)
             try await second.close()

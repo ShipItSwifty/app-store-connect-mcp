@@ -44,9 +44,9 @@ Each of these is off unless you turn it on in the server's environment.
 
 - **Write confirmation (`ASC_CONFIRM_WRITES`).** Before a write runs, the tool name and its
   arguments are shown to you through your MCP client for approval. Nothing else is sent.
-- **Resource monitoring (`ASC_WATCH_URIS`).** The server reads the resources you list every
-  five minutes while your client is subscribed to them, keeps the latest copy of each in
-  memory to detect a change, and tells your client when one changes.
+- **Resource monitoring (`ASC_WATCH_URIS`).** The server reads a resource you list when your
+  client subscribes to it and every five minutes while it stays subscribed, keeps the latest
+  copy of each in memory to detect a change, and tells your client when one changes.
 - **On-device summaries (`ASC_ENABLE_LOCAL_MODEL`).** A diagnostic excerpt passed to
   `asc_summarize_on_device` is processed by Apple's on-device model on your Mac. The server
   sends it nowhere else and has no fallback to a network model.

@@ -178,8 +178,10 @@ without a reason.
   `URLSession.dataRefusingRedirects(for:)` (`package` access in the Kit) for the same
   Linux cancellation reasons as every client request; tests stub it (`HTTPAccess(_:introspect:)`).
 - `StatusMonitor.swift` — `ASC_WATCH_URIS`: reads only resources a client subscribed to
-  (each read costs rate-limit budget). The SDK reports no end of a `subscriptions/listen`
-  stream, so those URIs stay polled for the life of the process.
+  (each read costs rate-limit budget), once on the first subscription so a change before the
+  next poll is reported. A read that outlives its subscription is discarded (`generations`).
+  The SDK reports no end of a `subscriptions/listen` stream, so those URIs stay polled for
+  the life of the process.
 - `WriteConfirmation.swift` (elicitation round trip, single-use, bound to the exact
   arguments), `AppCompletions.swift` (app/bundle id completions), `ReportView.swift` (the
   MCP Apps view; the SDK has no View-Host bridge, the HTML speaks `ui/*` itself) and

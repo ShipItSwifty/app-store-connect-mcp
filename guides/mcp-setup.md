@@ -58,7 +58,7 @@ Set these environment variables (same names as `altool` / Fastlane):
 | `ASC_VENDOR_NUMBER` | no | Default vendor number for `asc_sales_report` |
 | `ASC_ENABLE_WRITES` | no | `1` / `true` / `yes` advertises the [write tools](mcp-tools.md#writes-opt-in); anything else keeps the server read-only |
 | `ASC_CONFIRM_WRITES` | no | With writes enabled, `1` / `true` / `yes` asks the client to confirm each write through form elicitation; `0` / `false` / `no` or empty leave it off, and any other value stops startup |
-| `ASC_WATCH_URIS` | no | Up to four comma-separated build, submission-status or TestFlight resource URIs to read every five minutes while a client is subscribed (stdio only) |
+| `ASC_WATCH_URIS` | no | Up to four comma-separated build, submission-status or TestFlight resource URIs to read when a client subscribes and every five minutes while it stays subscribed (stdio only) |
 | `ASC_ENABLE_LOCAL_MODEL` | no | `1` offers `asc_summarize_on_device` when Apple Intelligence is available |
 
 `ASC_HTTP_PORT` and the `ASC_OAUTH_*` variables serve the read-only catalog over loopback
