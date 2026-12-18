@@ -88,8 +88,16 @@ struct AppStoreConnectMCP {
             try ServerPrompts.get(name: params.name, arguments: params.arguments ?? [:])
         }
 
+        let confirmations =
+            WriteTools.isEnabled() && ProcessInfo.processInfo.environment["ASC_CONFIRM_WRITES"] == "1"
+            ? WriteConfirmation() : nil
         await server.setHandler(for: CallTool.self) { params, context in
             do {
+                if let confirmations, WriteTools.specsByName[params.name] != nil,
+                    let response = try await confirmations.check(params, supported: context.clientCapabilities?.elicitation != nil)
+                {
+                    return response
+                }
                 return try await ToolArguments.$request.withValue(context) {
                     try await CITools.call(name: params.name, arguments: params.arguments ?? [:], makeClient: makeClient)
                 }
