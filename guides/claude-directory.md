@@ -63,7 +63,7 @@ shapes. Strict legacy clients must wait for initialization to complete.
 
 The executable uses the [MCP Swift SDK](https://github.com/modelcontextprotocol/swift-sdk)
 over stdio. It does not expose an HTTP listener or advertise subscriptions,
-elicitation, MCP Apps, Tasks, or other extensions.
+elicitation, MCP Apps or Tasks. Its skills extension serves the four bundled plugin skills.
 
 ## Submit the plugin bundle
 
