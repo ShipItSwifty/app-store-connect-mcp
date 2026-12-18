@@ -191,6 +191,7 @@ Set these environment variables (same names as `altool` / Fastlane):
 | `ASC_CONFIRM_WRITES` | no | With writes enabled, set to `1` to require a trusted client to confirm each write through form elicitation. Approval expires after five minutes. Unsupported clients cannot write. |
 | `ASC_WATCH_URIS` | no | Comma-separated list of up to four concrete builds, submission-status or TestFlight resource URIs. Polls every five minutes for the lifetime of the stdio server, even without listeners. Unset by default. |
 | `ASC_ENABLE_SAMPLING` | no | Set to `1` to expose `asc_summarize_with_client`. Only pass redacted excerpts approved for the host model, which may run remotely. Sampling is deprecated by MCP and may be unavailable. |
+| `ASC_ENABLE_LOCAL_MODEL` | no | Set to `1` to offer `asc_summarize_on_device` on macOS 26 or later when Apple Intelligence is available. Uses a fresh session for each excerpt and never falls back to client sampling. |
 
 Credentials are read on the first tool call, not at startup, so the server starts (and
 lists its tools) without them; a call made with them missing returns an error naming the
