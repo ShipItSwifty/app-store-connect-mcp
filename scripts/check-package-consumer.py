@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory(prefix="asc-package-consumer-") as temporary:
         '// swift-tools-version: 6.3\nimport PackageDescription\n'
         'let package = Package(name: "Consumer", platforms: [.macOS(.v15)], '
         f'dependencies: [.package(url: {json.dumps(repository.as_uri())}, exact: "0.0.0"), '
-        '.package(url: "https://github.com/ShipItSwifty/google-play-store-mcp.git", exact: "0.2.1")], '
+        '.package(url: "https://github.com/ShipItSwifty/google-play-store-mcp.git", exact: "0.3.0")], '
         'targets: [.executableTarget(name: "Consumer", dependencies: ['
         '.product(name: "AppStoreConnectKit", package: "app-store-connect-mcp"), '
         '.product(name: "AppStoreConnectUploadKit", package: "app-store-connect-mcp"), '
