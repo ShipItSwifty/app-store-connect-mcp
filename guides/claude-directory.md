@@ -3,8 +3,7 @@
 This repository is a Claude Code plugin marketplace with one plugin. `.claude-plugin/marketplace.json`
 lists `plugins/app-store-connect`, which holds the plugin manifest and icon
 (`.claude-plugin/`), `.mcp.json`, the launcher, the README and LICENSE, and the skills. The
-repository root is **not** the plugin folder, so development files (`CLAUDE.md`, the vendored
-SDK, CI) are outside what the directory scans.
+repository root is **not** the plugin folder, so development files (`CLAUDE.md`, CI) are outside what the directory scans.
 
 ## Try the plugin
 
@@ -62,13 +61,9 @@ cacheable results use `ttlMs: 0` and `cacheScope: "private"` as conservative
 defaults. Older clients continue to use `initialize` and their existing response
 shapes. Strict legacy clients must wait for initialization to complete.
 
-The vendored SDK's stateless HTTP adapter validates modern metadata and mirrored
-`MCP-Protocol-Version`, `Mcp-Method`, and applicable `Mcp-Name` headers, including
-Base64 sentinel values. It assigns internal routing IDs to keep independent
-clients' requests and HTTP context separate. Stateful HTTP and the SDK client
-remain legacy APIs. This server does not advertise subscriptions, elicitation,
-MCP Apps, Tasks, or other extensions. See [the vendor notes](../Vendor/swift-sdk/README.md)
-for the scope of the SDK changes.
+The executable uses the [MCP Swift SDK](https://github.com/modelcontextprotocol/swift-sdk)
+over stdio. It does not expose an HTTP listener or advertise subscriptions,
+elicitation, MCP Apps, Tasks, or other extensions.
 
 ## Submit the plugin bundle
 

@@ -1,5 +1,5 @@
-import AppStoreConnectMCPSDK
 import Foundation
+import MCP
 import Testing
 
 @testable import AppStoreConnectMCPServer
@@ -19,8 +19,8 @@ private func withinDeadline<T: Sendable>(_ operation: @escaping @Sendable () asy
 }
 
 private let modernMeta: [String: Value] = [
-    ProtocolMetadataKey.protocolVersion: .string("2026-07-28"),
-    ProtocolMetadataKey.clientCapabilities: .object([:]),
+    MetaKey.protocolVersion: .string("2026-07-28"),
+    MetaKey.clientCapabilities: .object([:]),
 ]
 
 private func requestData(_ method: String, id: Value = .int(1), params: [String: Value] = [:], modern: Bool = true) throws -> Data {
@@ -48,7 +48,7 @@ private struct WireHarness: Sendable {
 }
 
 private func withWireServer(_ operation: @Sendable (WireHarness, Server) async throws -> Void) async throws {
-    let pair = await InMemoryTransport.createConnectedPair()
+    let pair = InMemoryTransport.makePair()
     let server = await AppStoreConnectMCP.makeServer(makeClient: {
         makeMockMCPClient([jsonCanned(["data": []])])
     })
@@ -71,7 +71,7 @@ struct ModernProtocolTests {
         try await withWireServer { wire, server in
             let started = AsyncStream<Void>.makeStream()
             let cancelled = AsyncStream<Void>.makeStream()
-            await server.withMethodHandler(ContextProbe.self) { _ in
+            await server.setHandler(for: ContextProbe.self) { _, _ in
                 started.continuation.yield(())
                 do { try await Task.sleep(for: .seconds(30)) } catch {
                     cancelled.continuation.yield(())
@@ -83,12 +83,12 @@ struct ModernProtocolTests {
                 var iterator = started.stream.makeAsyncIterator()
                 _ = try #require(await iterator.next())
             }
-            try await wire.transport.send(JSONEncoder().encode(CancelledNotification.message(.init(requestId: .number(1)))))
+            try await wire.transport.send(JSONEncoder().encode(CancelledNotification.message(.init(requestID: .number(1)))))
             try await withinDeadline {
                 var iterator = cancelled.stream.makeAsyncIterator()
                 _ = try #require(await iterator.next())
             }
-            await server.withMethodHandler(ContextProbe.self) { _ in
+            await server.setHandler(for: ContextProbe.self) { _, _ in
                 try await Task.sleep(for: .milliseconds(30))
                 return .object([:])
             }
@@ -108,7 +108,7 @@ struct ModernProtocolTests {
             let result = try #require(discover["result"]?.objectValue)
             #expect(result["resultType"] == .string("complete"))
             #expect(result["supportedVersions"]?.arrayValue?.contains(.string("2026-07-28")) == true)
-            #expect(result["_meta"]?.objectValue?[ProtocolMetadataKey.serverInfo]?.objectValue?["name"] == .string("app-store-connect-mcp"))
+            #expect(result["_meta"]?.objectValue?[MetaKey.serverInfo]?.objectValue?["name"] == .string("app-store-connect-mcp"))
             #expect(result["instructions"]?.stringValue?.isEmpty == false)
             #expect(result["ttlMs"] == .int(0))
             #expect(result["cacheScope"] == .string("private"))
@@ -157,7 +157,7 @@ struct ModernProtocolTests {
     func versionMismatch() async throws {
         try await withWireServer { wire, _ in
             var meta = modernMeta
-            meta[ProtocolMetadataKey.protocolVersion] = .string("2099-01-01")
+            meta[MetaKey.protocolVersion] = .string("2099-01-01")
             let response = try await wire.call("tools/list", params: ["_meta": .object(meta)])
             let error = try #require(response["error"]?.objectValue)
             #expect(error["code"] == .int(-32_022))
@@ -166,23 +166,21 @@ struct ModernProtocolTests {
         }
     }
 
-    @Test("Missing metadata and malformed parameters are invalid params, never silent or internal errors")
+    @Test("Uninitialized and malformed requests return distinct protocol errors")
     func malformedRequests() async throws {
         try await withWireServer { wire, _ in
             let malformedMetadata: [[String: Value]] = [
-                [:], [ProtocolMetadataKey.protocolVersion: .string("2026-07-28")],
-                [ProtocolMetadataKey.protocolVersion: .int(2), ProtocolMetadataKey.clientCapabilities: .object([:])],
+                [MetaKey.protocolVersion: .string("2026-07-28")],
+                [MetaKey.protocolVersion: .int(2), MetaKey.clientCapabilities: .object([:])],
             ]
             for meta in malformedMetadata {
                 let response = try await wire.call("server/discover", params: ["_meta": .object(meta)])
                 #expect(response["error"]?.objectValue?["code"] == .int(-32_602))
             }
             let missing = try await wire.call("tools/list", modern: false)
-            #expect(missing["error"]?.objectValue?["code"] == .int(-32_602))
-            // Before any handshake the error names both ways forward, not just the modern one.
-            let message = try #require(missing["error"]?.objectValue?["message"]?.stringValue)
-            #expect(message.contains("send initialize first"))
-            #expect(message.contains("params._meta"))
+            #expect(missing["error"]?.objectValue?["code"] == .int(-32_600))
+            let discovery = try await wire.call("server/discover", modern: false)
+            #expect(discovery["error"]?.objectValue?["code"] == .int(-32_601))
             let malformed = try await wire.call("tools/call", params: ["name": .int(7)])
             #expect(malformed["error"]?.objectValue?["code"] == .int(-32_602))
             // Processing continues after errors.
@@ -204,12 +202,11 @@ struct ModernProtocolTests {
     @Test("Per-request client capabilities remain independent on the same process")
     func independentCapabilities() async throws {
         try await withWireServer { wire, server in
-            await server.withMethodHandler(ContextProbe.self) { _ in
-                let metadata = try #require(Server.currentHandlerContext?.protocolMetadata)
-                return .object(["hasRoots": .bool(metadata.clientCapabilities.roots != nil)])
+            await server.setHandler(for: ContextProbe.self) { _, context in
+                return .object(["hasRoots": .bool(context.clientCapabilities?.roots != nil)])
             }
             var meta = modernMeta
-            meta[ProtocolMetadataKey.clientCapabilities] = .object(["roots": .object([:])])
+            meta[MetaKey.clientCapabilities] = .object(["roots": .object([:])])
             let withRoots = try await wire.call(ContextProbe.name, params: ["_meta": .object(meta)])
             let withoutRoots = try await wire.call(ContextProbe.name)
             #expect(withRoots["result"]?.objectValue?["hasRoots"] == .bool(true))
@@ -220,8 +217,8 @@ struct ModernProtocolTests {
     @Test("New errors preserve data through coding and the client keeps its legacy default")
     func errorCodingAndLegacyDefaults() throws {
         for error in [
-            MCPError.unsupportedProtocolVersion(requested: "2099-01-01", supported: ["2026-07-28"]),
-            .headerMismatch("Mcp-Name"), .missingRequiredClientCapability(requiredCapabilities: ["elicitation": .object([:])]),
+            MCPError.unsupportedProtocolVersion(supported: ["2026-07-28"], requested: "2099-01-01"),
+            .headerMismatch("Mcp-Name"), .missingRequiredClientCapabilities(.init(elicitation: .init())),
         ] {
             #expect(try JSONDecoder().decode(MCPError.self, from: JSONEncoder().encode(error)) == error)
         }
@@ -229,18 +226,19 @@ struct ModernProtocolTests {
         #expect(initParams.protocolVersion == "2025-11-25")
     }
 
-    @Test("Missing capability errors use the spec's capabilities object and logging requires opt-in")
-    func capabilityErrorAndLogging() async throws {
+    @Test("Missing elicitation capability returns structured error data")
+    func capabilityError() async throws {
         try await withWireServer { wire, server in
-            await server.withMethodHandler(ContextProbe.self) { _ in
-                try await server.notify(LogMessageNotification.message(.init(level: .info, data: .string("not opted in"))))
-                _ = try await server.listRoots()
+            await server.setHandler(for: ContextProbe.self) { _, context in
+                guard context.clientCapabilities?.elicitation != nil else {
+                    throw MCPError.missingRequiredClientCapabilities(.init(elicitation: .init()))
+                }
                 return .object([:])
             }
             let response = try await wire.call(ContextProbe.name)
             let error = try #require(response["error"]?.objectValue)
             #expect(error["code"] == .int(-32_021))
-            #expect(error["data"]?.objectValue?["requiredCapabilities"] == .object(["roots": .object([:])]))
+            #expect(error["data"]?.objectValue?["requiredCapabilities"]?.objectValue?["elicitation"]?.objectValue != nil)
         }
     }
 
@@ -256,215 +254,8 @@ struct ModernProtocolTests {
     }
 }
 
-private enum ContextProbe: AppStoreConnectMCPSDK.Method {
+private enum ContextProbe: MCP.Method {
     static let name = "test/context"
     typealias Parameters = Value
     typealias Result = Value
-}
-
-@Suite("Modern stateless HTTP", .serialized)
-struct ModernHTTPProtocolTests {
-    @Test("Unknown modern methods return HTTP 404 with the original request ID")
-    func unknownMethodStatus() async throws {
-        let transport = transport()
-        let server = Server(name: "unknown-method", version: "1", configuration: .strict)
-        try await server.start(transport: transport)
-        let request = try request("unknown/method", id: .string("client-id"))
-        let response = try await withinDeadline { await transport.handleRequest(request) }
-        await server.stop()
-        #expect(response.statusCode == 404)
-        let rpc = try JSONDecoder().decode(Value.self, from: #require(response.bodyData))
-        #expect(rpc.objectValue?["id"] == .string("client-id"))
-        #expect(rpc.objectValue?["error"]?.objectValue?["code"] == .int(-32_601))
-    }
-
-    @Test("Legacy HTTP cancellation translates client IDs and isolates authorization contexts")
-    func legacyCancellation() async throws {
-        let transport = transport()
-        let server = Server(name: "legacy-cancellation", version: "1")
-        let started = AsyncStream<Void>.makeStream()
-        let cancelled = AsyncStream<Void>.makeStream()
-        await server.withMethodHandler(ContextProbe.self) { _ in
-            started.continuation.yield(())
-            do { try await Task.sleep(for: .seconds(30)) } catch is CancellationError {
-                cancelled.continuation.yield(())
-                throw CancellationError()
-            }
-            return .object([:])
-        }
-        try await server.start(transport: transport)
-        let headers = [
-            "Host": "localhost:8080", "Accept": "application/json", "Content-Type": "application/json",
-            "MCP-Protocol-Version": "2025-11-25", "Authorization": "Bearer caller-a",
-        ]
-        let http = HTTPRequest(
-            method: "POST", headers: headers,
-            body: try requestData(ContextProbe.name, id: .string("external-id"), modern: false))
-        let call = Task { await transport.handleRequest(http) }
-        do {
-            try await withinDeadline {
-                var iterator = started.stream.makeAsyncIterator()
-                _ = try #require(await iterator.next())
-            }
-            let body = try JSONEncoder().encode(CancelledNotification.message(.init(requestId: .string("external-id"))))
-            var otherHeaders = headers
-            otherHeaders["Authorization"] = "Bearer caller-b"
-            #expect(await transport.handleRequest(HTTPRequest(method: "POST", headers: otherHeaders, body: body)).statusCode == 202)
-            #expect(await transport.handleRequest(HTTPRequest(method: "POST", headers: headers, body: body)).statusCode == 202)
-            try await withinDeadline {
-                var iterator = cancelled.stream.makeAsyncIterator()
-                _ = try #require(await iterator.next())
-            }
-            _ = try await withinDeadline { await call.value }
-            await server.stop()
-        } catch {
-            call.cancel()
-            await server.stop()
-            throw error
-        }
-    }
-
-    private func transport() -> StatelessHTTPServerTransport {
-        StatelessHTTPServerTransport(
-            validationPipeline: StandardValidationPipeline(validators: [
-                OriginValidator.localhost(), AcceptHeaderValidator(mode: .jsonOnly),
-                ContentTypeValidator(), ProtocolVersionValidator(),
-            ]))
-    }
-
-    private func request(
-        _ method: String, id: Value = .int(1), params: [String: Value] = [:], headers: [String: String] = [:]
-    ) throws -> HTTPRequest {
-        var merged = [
-            "Host": "localhost:8080", "Accept": "application/json, text/event-stream", "Content-Type": "application/json",
-            "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": method,
-        ]
-        merged.merge(headers) { _, value in value }
-        return HTTPRequest(method: "POST", headers: merged, body: try requestData(method, id: id, params: params))
-    }
-
-    @Test("HTTP header validation checks presence, body equality, and Base64 encoding")
-    func headers() throws {
-        let validator = ModernHTTPRequestValidator()
-        let context = HTTPValidationContext(httpMethod: "POST")
-        #expect(validator.validate(try request("tools/list"), context: context) == nil)
-        for header in ["MCP-Protocol-Version", "Mcp-Method", "Mcp-Name"] {
-            let full = try request("tools/call", params: ["name": .string("asc_list_apps")], headers: ["Mcp-Name": "asc_list_apps"])
-            var headers = full.headers
-            headers.removeValue(forKey: header)
-            let invalid = HTTPRequest(method: "POST", headers: headers, body: full.body)
-            let response = try #require(validator.validate(invalid, context: context))
-            #expect(response.statusCode == 400)
-            let rpc = try JSONDecoder().decode(Value.self, from: #require(response.bodyData))
-            #expect(rpc.objectValue?["id"] == .int(1))
-            #expect(rpc.objectValue?["error"]?.objectValue?["code"] == .int(-32_020))
-        }
-        let mismatch = try request("tools/call", params: ["name": .string("asc_list_apps")], headers: ["Mcp-Name": "other"])
-        #expect(validator.validate(mismatch, context: context)?.statusCode == 400)
-        let uri = "asc://apps/世界"
-        let encoded = "=?base64?" + Data(uri.utf8).base64EncodedString() + "?="
-        #expect(
-            validator.validate(
-                try request("resources/read", params: ["uri": .string(uri)], headers: ["Mcp-Name": encoded]), context: context) == nil)
-        #expect(
-            validator.validate(try request("resources/read", params: ["uri": .string(uri)], headers: ["Mcp-Name": uri]), context: context)?
-                .statusCode == 400)
-        #expect(
-            validator.validate(
-                try request("prompts/get", params: ["name": .string("x")], headers: ["Mcp-Name": "=?base64?%%%?="]), context: context)?
-                .statusCode == 400)
-        #expect(validator.validate(try request("tools/list", headers: ["Accept": "application/json"]), context: context)?.statusCode == 406)
-    }
-
-    @Test("HTTP version errors preserve negotiation data and invalid metadata returns 400")
-    func metadataErrors() throws {
-        let validator = ModernHTTPRequestValidator()
-        var meta = modernMeta
-        meta[ProtocolMetadataKey.protocolVersion] = .string("2099-01-01")
-        let invalid = try request("tools/list", params: ["_meta": .object(meta)], headers: ["MCP-Protocol-Version": "2099-01-01"])
-        let response = try #require(validator.validate(invalid, context: HTTPValidationContext(httpMethod: "POST")))
-        #expect(response.statusCode == 400)
-        let rpc = try JSONDecoder().decode(Value.self, from: #require(response.bodyData))
-        #expect(rpc.objectValue?["error"]?.objectValue?["data"]?.objectValue?["requested"] == .string("2099-01-01"))
-        let missing = try request("tools/list", params: ["_meta": .object([:])])
-        #expect(validator.validate(missing, context: HTTPValidationContext(httpMethod: "POST"))?.statusCode == 400)
-    }
-
-    @Test("Concurrent clients reuse IDs without sharing auth context or responses")
-    func collidingIDs() async throws {
-        let transport = transport()
-        let server = Server(name: "context-check", version: "1", configuration: .strict)
-        await server.withMethodHandler(ContextProbe.self) { _ in
-            let auth = try #require(Server.currentHandlerContext?.httpContext?.header("Authorization"))
-            try await Task.sleep(for: .milliseconds(30))
-            let after = Server.currentHandlerContext?.httpContext?.header("Authorization")
-            #expect(auth == after)
-            return .object(["auth": .string(auth)])
-        }
-        try await server.start(transport: transport)
-        do {
-            for ids in [[Value.int(1), .int(1)], [.int(1), .string("1")]] {
-                let first = try request(ContextProbe.name, id: ids[0], headers: ["Authorization": "Bearer first-test-token"])
-                let second = try request(ContextProbe.name, id: ids[1], headers: ["Authorization": "Bearer second-test-token"])
-                let responses = try await withinDeadline {
-                    async let a = transport.handleRequest(first)
-                    async let b = transport.handleRequest(second)
-                    return await (a, b)
-                }
-                for (response, expectedID, auth) in [
-                    (responses.0, ids[0], "Bearer first-test-token"), (responses.1, ids[1], "Bearer second-test-token"),
-                ] {
-                    #expect(response.statusCode == 200)
-                    #expect(response.headers["MCP-Session-Id"] == nil)
-                    let rpc = try JSONDecoder().decode(Value.self, from: #require(response.bodyData))
-                    #expect(rpc.objectValue?["id"] == expectedID)
-                    #expect(rpc.objectValue?["result"]?.objectValue?["auth"] == .string(auth))
-                }
-            }
-            #expect(await transport.handleRequest(HTTPRequest(method: "GET")).statusCode == 405)
-            #expect(await transport.handleRequest(HTTPRequest(method: "DELETE")).statusCode == 405)
-            await server.stop()
-        } catch {
-            await server.stop()
-            throw error
-        }
-    }
-
-    @Test("Closing the HTTP handler cancels server work and releases its waiter")
-    func cancellation() async throws {
-        let transport = transport()
-        let server = Server(name: "cancellation-check", version: "1", configuration: .strict)
-        let started = AsyncStream<Void>.makeStream()
-        let cancelled = AsyncStream<Void>.makeStream()
-        await server.withMethodHandler(ContextProbe.self) { _ in
-            started.continuation.yield(())
-            do {
-                try await Task.sleep(for: .seconds(30))
-            } catch is CancellationError {
-                cancelled.continuation.yield(())
-                throw CancellationError()
-            }
-            return .object([:])
-        }
-        try await server.start(transport: transport)
-        let httpRequest = try request(ContextProbe.name)
-        let call = Task { await transport.handleRequest(httpRequest) }
-        do {
-            try await withinDeadline {
-                var iterator = started.stream.makeAsyncIterator()
-                _ = try #require(await iterator.next())
-            }
-            call.cancel()
-            _ = try await withinDeadline { await call.value }
-            try await withinDeadline {
-                var iterator = cancelled.stream.makeAsyncIterator()
-                _ = try #require(await iterator.next())
-            }
-            await server.stop()
-        } catch {
-            call.cancel()
-            await server.stop()
-            throw error
-        }
-    }
 }
