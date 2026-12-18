@@ -162,6 +162,9 @@ jobs:
       - name: Build static binary
         run: swift build -c release --product app-store-connect-mcp --static-swift-stdlib
 
+      - name: Install Python
+        run: apt-get update && apt-get install -y --no-install-recommends python3
+
       - name: Smoke test static binary
         run: |
           python3 scripts/smoke-mcp.py "$PWD/.build/release/app-store-connect-mcp"

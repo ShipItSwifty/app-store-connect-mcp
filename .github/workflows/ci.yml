@@ -154,8 +154,8 @@ jobs:
           swift build --target AppStoreConnectKit
           swift build --product app-store-connect-mcp
 
-      - name: Install zip
-        run: apt-get update && apt-get install -y --no-install-recommends zip
+      - name: Install zip and Python
+        run: apt-get update && apt-get install -y --no-install-recommends zip python3
 
       - name: Test
         run: swift test --enable-code-coverage --no-parallel
