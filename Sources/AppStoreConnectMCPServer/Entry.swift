@@ -50,6 +50,7 @@ struct AppStoreConnectMCP {
             info: .init(name: "app-store-connect-mcp", version: ASCMCPVersion.current, title: "App Store Connect"),
             instructions: ServerInstructions.text,
             capabilities: .init(
+                completions: .init(),
                 prompts: .init(listChanged: false),
                 resources: .init(subscribe: false, listChanged: false),
                 tools: .init(listChanged: false)
@@ -65,6 +66,7 @@ struct AppStoreConnectMCP {
             ]
         )
 
+        await AppCompletions.register(on: server, makeClient: makeClient)
         await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: CITools.all)
         }
