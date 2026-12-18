@@ -62,8 +62,8 @@ for prompts and templates. Reads and discovery stay uncached. Older clients cont
 shapes. Strict legacy clients must wait for initialization to complete.
 
 The executable uses the [MCP Swift SDK](https://github.com/modelcontextprotocol/swift-sdk)
-over stdio. It does not expose an HTTP listener or advertise subscriptions,
-elicitation, MCP Apps or Tasks. Its skills extension serves the four bundled plugin skills.
+over stdio. It does not expose an HTTP listener or advertise subscriptions or
+MCP Apps. It serves four bundled skills and supports up to four concurrent CI or analytics tasks. Task state is in memory and expires after ten minutes.
 
 ## Submit the plugin bundle
 

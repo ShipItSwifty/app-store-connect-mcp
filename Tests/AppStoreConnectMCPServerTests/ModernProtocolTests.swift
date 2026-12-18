@@ -302,3 +302,27 @@ private enum ContextProbe: MCP.Method {
     typealias Parameters = Value
     typealias Result = Value
 }
+
+@Test("A task-capable client can poll for log findings")
+func backgroundAnalysis() async throws {
+    let server = try await AppStoreConnectMCP.makeServer()
+    let pair = InMemoryTransport.makePair()
+    try await server.start(transport: pair.server)
+    let client = Client(
+        name: "ExampleApp", version: "1",
+        configuration: [
+            .tasks(minimumPollInterval: .milliseconds(20), augmentation: .whenSupported)
+        ])
+    _ = try await client.connect(transport: pair.client)
+    _ = try await client.listTools()
+    let submission = try await client.submitToolCall(name: "asc_ci_analyze_log", arguments: ["text": "error: example"])
+    if case .task(let handle) = submission {
+        let result = try await handle.result()
+        #expect(!result.isError)
+        #expect(!result.content.isEmpty)
+    } else {
+        Issue.record("Expected background execution")
+    }
+    await client.disconnect()
+    await server.stop()
+}
