@@ -303,7 +303,7 @@ func writeConfirmation() async throws {
         Issue.record("Missing approval challenge")
         return
     }
-    call.requestState = token
+    call.requestState = try #require(token)
     call.inputResponses = ["approval": .elicitation(.init(action: .accept, content: ["confirm": true]))]
     #expect(try await gate.check(call, supported: true) == nil)
     #expect(try await gate.check(call, supported: true)?.isError == true)
@@ -313,7 +313,7 @@ func writeConfirmation() async throws {
         Issue.record("Missing second challenge")
         return
     }
-    call.requestState = next
+    call.requestState = try #require(next)
     call.arguments = ["version_id": "two"]
     call.inputResponses = ["approval": .elicitation(.init(action: .accept, content: ["confirm": true]))]
     #expect(try await gate.check(call, supported: true)?.isError == true)
