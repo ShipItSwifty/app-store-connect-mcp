@@ -561,3 +561,26 @@ history, and publishes a GitHub Release with the artifacts and checksums.
 MIT — see [LICENSE](LICENSE).
 
 See also the [privacy policy](guides/privacy.md) and [terms of service](guides/terms.md).
+
+### Optional local HTTP transport
+
+Set `ASC_HTTP_PORT` (1024–65535) to replace stdio with a stateless MCP 2026-07-28
+listener at `http://127.0.0.1:<port>/mcp`. Use a dedicated read-only Apple key.
+Writes, polling and model tools must be disabled. Keep this listener on the local
+machine. It uses cleartext loopback HTTP and is intended for a single trusted user.
+
+Configure an existing OAuth authorization server with the following environment variables.
+
+- `ASC_OAUTH_ISSUER` is its HTTPS issuer identifier.
+- `ASC_OAUTH_INTROSPECTION_URL` is its HTTPS RFC 7662 endpoint.
+- `ASC_OAUTH_INTROSPECTION_BASIC` holds the base64-encoded client credentials for HTTP Basic authentication. Treat it as a secret.
+- `ASC_OAUTH_SUBJECT` selects the only authorized subject.
+
+Introspection must return an active token with matching issuer and subject,
+a future Unix expiration, the exact listener URL as an audience and the
+`asc.read` scope. This grants access to **all reads available to the Apple key**,
+including raw GET requests. Clients can discover the issuer through
+`/.well-known/oauth-protected-resource/mcp`. The server does not issue tokens.
+
+The public server card at `/mcp/server-card` describes the local endpoint,
+version and supported protocol. It omits account data, credentials and tool results.

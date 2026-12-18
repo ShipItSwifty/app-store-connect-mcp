@@ -33,6 +33,11 @@ struct AppStoreConnectMCP {
         var log = Logger(label: "app-store-connect-mcp")
         log.logLevel = .info
 
+        let environment = ProcessInfo.processInfo.environment
+        if environment["ASC_HTTP_PORT"] != nil {
+            try await HTTPHost(access: HTTPAccess(environment)).run()
+            return
+        }
         let monitor = try StatusMonitor(ProcessInfo.processInfo.environment["ASC_WATCH_URIS"] ?? "")
         let server = try await makeServer(monitor: monitor)
 
@@ -49,10 +54,10 @@ struct AppStoreConnectMCP {
 
     /// Shared registration for the executable and wire-protocol checks.
     static func makeServer(
-        monitor: StatusMonitor? = nil, makeClient: @escaping CITools.ClientProvider = CITools.defaultClient
+        monitor: StatusMonitor? = nil, http: Bool = false, makeClient: @escaping CITools.ClientProvider = CITools.defaultClient
     ) async throws -> Server {
         let server = Server(
-            info: .init(name: "app-store-connect-mcp", version: ASCMCPVersion.current, title: "App Store Connect"),
+            info: http ? HTTPHost.info : .init(name: "app-store-connect-mcp", version: ASCMCPVersion.current, title: "App Store Connect"),
             instructions: ServerInstructions.text,
             capabilities: .init(
                 completions: .init(),
@@ -62,6 +67,7 @@ struct AppStoreConnectMCP {
             ),
             configuration: [
                 .strict,
+                .protocolVersions(http ? Version.stateless : Server.Configuration.default.protocolVersions),
                 .cacheHints([
                     ListTools.name: .init(timeToLive: .seconds(300), scope: .private),
                     ListResources.name: .init(timeToLive: .seconds(300), scope: .private),
