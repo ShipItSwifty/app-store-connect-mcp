@@ -62,7 +62,7 @@ for prompts and templates. Reads and discovery stay uncached. Older clients cont
 shapes. Strict legacy clients must wait for initialization to complete.
 
 The executable uses the [MCP Swift SDK](https://github.com/modelcontextprotocol/swift-sdk)
-over stdio. Set `ASC_WATCH_URIS` to opt into resource subscriptions.
+over stdio by default. See the README for optional local HTTP hosting. Set `ASC_WATCH_URIS` to opt into resource subscriptions.
 It serves interactive CI, review and TestFlight reports, four bundled skills and supports up to four concurrent CI or analytics tasks. Task state is in memory and expires after ten minutes.
 
 ## Submit the plugin bundle
