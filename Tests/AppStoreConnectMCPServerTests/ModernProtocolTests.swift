@@ -366,3 +366,13 @@ func samplingRequest() throws {
     call.arguments = ["excerpt": .string(String(repeating: "a", count: 4001))]
     #expect(throws: MCPError.self) { try DiagnosticSummary.sample(call, supported: true) }
 }
+
+@Test("Local summaries require opt-in and are distinct from host sampling")
+func localModelGate() {
+    #expect(!LocalSummary.available(enabled: false))
+    #expect(LocalSummary.tool.name != DiagnosticSummary.sampling.name)
+    #expect(LocalSummary.tool.inputSchema == DiagnosticSummary.sampling.inputSchema)
+    #if !os(macOS)
+    #expect(!LocalSummary.available(enabled: true))
+    #endif
+}
