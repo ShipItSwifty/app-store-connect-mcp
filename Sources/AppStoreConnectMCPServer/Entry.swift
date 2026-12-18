@@ -54,7 +54,15 @@ struct AppStoreConnectMCP {
                 resources: .init(subscribe: false, listChanged: false),
                 tools: .init(listChanged: false)
             ),
-            configuration: .strict
+            configuration: [
+                .strict,
+                .cacheHints([
+                    ListTools.name: .init(timeToLive: .seconds(300), scope: .private),
+                    ListResources.name: .init(timeToLive: .seconds(300), scope: .private),
+                    ListPrompts.name: .init(timeToLive: .seconds(1800), scope: .private),
+                    ListResourceTemplates.name: .init(timeToLive: .seconds(1800), scope: .private),
+                ]),
+            ]
         )
 
         await server.setHandler(for: ListTools.self) { _, _ in
