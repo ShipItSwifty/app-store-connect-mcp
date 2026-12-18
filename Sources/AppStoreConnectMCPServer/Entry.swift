@@ -33,7 +33,8 @@ struct AppStoreConnectMCP {
         var log = Logger(label: "app-store-connect-mcp")
         log.logLevel = .info
 
-        let server = try await makeServer()
+        let monitor = try StatusMonitor(ProcessInfo.processInfo.environment["ASC_WATCH_URIS"] ?? "")
+        let server = try await makeServer(monitor: monitor)
 
         let transport = StdioTransport(logger: log)
         try await server.start(transport: transport)
@@ -41,18 +42,22 @@ struct AppStoreConnectMCP {
 
         // Blocks while the transport runs the stdio read loop, and returns once the
         // client closes it — so the process exits with its host instead of lingering.
+        let polling = Task { await monitor.watch(on: server) }
+        defer { polling.cancel() }
         try await server.waitUntilFinished()
     }
 
     /// Shared registration for the executable and wire-protocol checks.
-    static func makeServer(makeClient: @escaping CITools.ClientProvider = CITools.defaultClient) async throws -> Server {
+    static func makeServer(
+        monitor: StatusMonitor? = nil, makeClient: @escaping CITools.ClientProvider = CITools.defaultClient
+    ) async throws -> Server {
         let server = Server(
             info: .init(name: "app-store-connect-mcp", version: ASCMCPVersion.current, title: "App Store Connect"),
             instructions: ServerInstructions.text,
             capabilities: .init(
                 completions: .init(),
                 prompts: .init(listChanged: false),
-                resources: .init(subscribe: false, listChanged: false),
+                resources: .init(subscribe: monitor?.allowed.isEmpty == false, listChanged: false),
                 tools: .init(listChanged: false)
             ),
             configuration: [
@@ -66,6 +71,7 @@ struct AppStoreConnectMCP {
             ]
         )
 
+        await monitor?.register(on: server)
         await AppCompletions.register(on: server, makeClient: makeClient)
         await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: CITools.all)

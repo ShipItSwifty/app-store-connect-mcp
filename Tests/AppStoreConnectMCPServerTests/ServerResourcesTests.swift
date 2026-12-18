@@ -109,3 +109,14 @@ extension Resource.Content {
         return value
     }
 }
+
+@Test("Watch lists reject unrelated resources and suppress unchanged snapshots")
+func watchedResources() async throws {
+    #expect(throws: (any Error).self) { try StatusMonitor("asc://apps") }
+    let uri = "asc://apps/123/builds"
+    let monitor = try StatusMonitor(uri)
+    try await monitor.subscribe(uri)
+    #expect(await !monitor.changed(uri, value: ["state": "processing"]))
+    #expect(await !monitor.changed(uri, value: ["state": "processing"]))
+    #expect(await monitor.changed(uri, value: ["state": "ready"]))
+}
