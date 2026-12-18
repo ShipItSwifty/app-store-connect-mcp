@@ -49,7 +49,7 @@ private struct WireHarness: Sendable {
 
 private func withWireServer(_ operation: @Sendable (WireHarness, Server) async throws -> Void) async throws {
     let pair = InMemoryTransport.makePair()
-    let server = await AppStoreConnectMCP.makeServer(makeClient: {
+    let server = try await AppStoreConnectMCP.makeServer(makeClient: {
         makeMockMCPClient([jsonCanned(["data": []])])
     })
     try await server.start(transport: pair.server)
@@ -66,6 +66,21 @@ private func withWireServer(_ operation: @Sendable (WireHarness, Server) async t
 
 @Suite("Modern and legacy MCP wire protocol", .serialized)
 struct ModernProtocolTests {
+    @Test("All plugin skills are discoverable and readable without filesystem access")
+    func skills() async throws {
+        try await withWireServer { wire, _ in
+            let response = try await wire.call("skills/list")
+            let skills = try #require(response["result"]?.objectValue?["skills"]?.arrayValue)
+            #expect(skills.count == 4)
+            for skill in skills {
+                let uri = try #require(skill.objectValue?["uri"])
+                let result = try await wire.call("resources/read", params: ["uri": uri])
+                let content = try #require(result["result"]?.objectValue?["contents"]?.arrayValue?.first?.objectValue)
+                #expect(content["text"]?.stringValue?.contains("name: ") == true)
+            }
+        }
+    }
+
     @Test("Log analysis reports ordered progress only for the requesting token")
     func progress() async throws {
         try await withWireServer { wire, _ in

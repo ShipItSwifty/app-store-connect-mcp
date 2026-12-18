@@ -50,8 +50,11 @@ let package = Package(
                 "AppStoreConnectKit",
                 .product(name: "MCP", package: "swift-sdk"),
                 .product(name: "Logging", package: "swift-log"),
-            ]
+            ],
+            plugins: ["EmbedSkills"]
         ),
+        .executableTarget(name: "SkillGenerator", path: "BuildTools/SkillGenerator"),
+        .plugin(name: "EmbedSkills", capability: .buildTool(), dependencies: ["SkillGenerator"], path: "BuildTools/EmbedSkills"),
         .testTarget(
             name: "AppStoreConnectKitTests",
             dependencies: [
