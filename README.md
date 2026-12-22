@@ -81,7 +81,7 @@ try await service.pushMetadata(bundleID: "com.example.app", directory: "./metada
     "1.4.0"  // called only if a new App Store version must be created
 }
 
-// Set the release type, optionally add a phased release, and create a review submission.
+// Set the release type, optionally add a phased release, and submit the version for review.
 let result = try await service.submitForReview(
     bundleID: "com.example.app",
     automaticRelease: true,

@@ -176,7 +176,9 @@ public struct AppStoreReleaseService: Sendable {
     /// Submits the current App Store version for App Review.
     ///
     /// Sets the release type (`AFTER_APPROVAL` or `MANUAL`), optionally creates a phased
-    /// release schedule, then posts a review submission to App Store Connect.
+    /// release schedule, then submits in the three steps App Store Connect asks for: a review
+    /// submission for the app, the version as an item of it, and the submission itself. A draft
+    /// submission left by an earlier attempt is finished rather than duplicated.
     ///
     /// - Parameters:
     ///   - bundleID: The app's bundle identifier used to look up the ASC app.
@@ -184,7 +186,9 @@ public struct AppStoreReleaseService: Sendable {
     ///   - phasedRelease: If `true`, a phased-release schedule is created.
     ///   - resolveVersionString: Called only when a new App Store version must be created.
     /// - Returns: A `ReviewSubmissionResult` with the version and submission IDs.
-    /// - Throws: `ASCError.apiError` if the app or API calls fail.
+    /// - Throws: `ASCError.apiError` if the app or API calls fail, or
+    ///   ``ASCError/invalidConfiguration(reason:)`` before anything is changed when the app's draft
+    ///   submission holds something other than this version, which submitting would send too.
     public func submitForReview(
         bundleID: String,
         automaticRelease: Bool,
@@ -196,6 +200,8 @@ public struct AppStoreReleaseService: Sendable {
             appID: app.id,
             resolveVersionString: resolveVersionString
         )
+
+        let draft = try await draftSubmission(appID: app.id, versionID: appStoreVersion.id)
 
         let releaseType = automaticRelease || phasedRelease ? "AFTER_APPROVAL" : "MANUAL"
         let _: ASCResponse<AppStoreVersionResource> = try await client.patch(
@@ -209,7 +215,7 @@ public struct AppStoreReleaseService: Sendable {
             )
         )
 
-        if phasedRelease {
+        if phasedRelease, try await client.phasedRelease(versionID: appStoreVersion.id) == nil {
             let _: ASCResponse<AppStoreVersionPhasedReleaseResource> = try await client.post(
                 "/v1/appStoreVersionPhasedReleases",
                 body: AppStoreVersionPhasedReleaseCreateRequest(
@@ -223,20 +229,76 @@ public struct AppStoreReleaseService: Sendable {
             )
         }
 
-        let submission: ASCResponse<ReviewSubmissionResource> = try await client.post(
+        let submissionID: String
+        if let draft {
+            submissionID = draft.id
+        } else {
+            submissionID = try await createSubmission(appID: app.id)
+        }
+
+        if draft?.holdsVersion != true {
+            let _: ASCResponse<CreatedResource> = try await client.post(
+                "/v1/reviewSubmissionItems",
+                body: ReviewSubmissionItemCreateRequest(
+                    data: .init(
+                        type: "reviewSubmissionItems",
+                        relationships: .init(
+                            reviewSubmission: .init(data: .init(type: "reviewSubmissions", id: submissionID)),
+                            appStoreVersion: .init(data: .init(type: "appStoreVersions", id: appStoreVersion.id))
+                        )
+                    )
+                )
+            )
+        }
+
+        let _: ASCResponse<ReviewSubmissionResource> = try await client.patch(
+            "/v1/reviewSubmissions/\(submissionID)",
+            body: ReviewSubmissionUpdateRequest(
+                data: .init(type: "reviewSubmissions", id: submissionID, attributes: .init(submitted: true))
+            )
+        )
+
+        logger.info("Submitted review submission '\(submissionID)' for version '\(appStoreVersion.id)'")
+        return ReviewSubmissionResult(appStoreVersionID: appStoreVersion.id, reviewSubmissionID: submissionID)
+    }
+
+    /// The app's not-yet-submitted iOS review submission, if it has one. App Store Connect allows
+    /// one at a time.
+    private func draftSubmission(appID: String, versionID: String) async throws -> (id: String, holdsVersion: Bool)? {
+        let submissions: ASCListResponse<ReviewSubmissionResource> = try await client.get(
+            "/v1/reviewSubmissions",
+            query: ["filter[app]": appID, "filter[platform]": "IOS", "filter[state]": "READY_FOR_REVIEW"]
+        )
+        guard let draft = submissions.data.first else { return nil }
+
+        let items: ASCListResponse<DraftItemResource> = try await client.get(
+            "/v1/reviewSubmissions/\(draft.id)/items",
+            query: ["include": "appStoreVersion", "limit": "50"]
+        )
+        let present = items.data.filter { $0.attributes?.state != "REMOVED" }
+        guard present.allSatisfy({ $0.relationships?.appStoreVersion?.data?.id == versionID }) else {
+            throw ASCError.invalidConfiguration(
+                reason: """
+                    The app already has a draft review submission with other items in it. Submit or remove \
+                    that draft in App Store Connect, then try again. Nothing was changed.
+                    """
+            )
+        }
+        return (draft.id, !present.isEmpty)
+    }
+
+    private func createSubmission(appID: String) async throws -> String {
+        let created: ASCResponse<ReviewSubmissionResource> = try await client.post(
             "/v1/reviewSubmissions",
             body: ReviewSubmissionCreateRequest(
                 data: .init(
                     type: "reviewSubmissions",
-                    relationships: .init(
-                        appStoreVersion: .init(data: .init(type: "appStoreVersions", id: appStoreVersion.id))
-                    )
+                    attributes: .init(platform: "IOS"),
+                    relationships: .init(app: .init(data: .init(type: "apps", id: appID)))
                 )
             )
         )
-
-        logger.info("Created review submission '\(submission.data.id)' for version '\(appStoreVersion.id)'")
-        return ReviewSubmissionResult(appStoreVersionID: appStoreVersion.id, reviewSubmissionID: submission.data.id)
+        return created.data.id
     }
 
     /// Updates one locale's "What's New" text on the app's latest App Store version.
@@ -655,10 +717,69 @@ private struct ReviewSubmissionCreateRequest: Encodable, Sendable {
 
     struct DataBody: Encodable, Sendable {
         let type: String
+        let attributes: Attributes
+        let relationships: Relationships
+
+        struct Attributes: Encodable, Sendable {
+            let platform: String
+        }
+
+        struct Relationships: Encodable, Sendable {
+            let app: AppRelationship
+        }
+    }
+}
+
+private struct ReviewSubmissionItemCreateRequest: Encodable, Sendable {
+    let data: DataBody
+
+    struct DataBody: Encodable, Sendable {
+        let type: String
         let relationships: Relationships
 
         struct Relationships: Encodable, Sendable {
+            let reviewSubmission: ReviewSubmissionRelationship
             let appStoreVersion: AppStoreVersionRelationship
+        }
+    }
+}
+
+private struct ReviewSubmissionRelationship: Encodable, Sendable {
+    let data: ResourceIdentifier
+}
+
+private struct ReviewSubmissionUpdateRequest: Encodable, Sendable {
+    let data: DataBody
+
+    struct DataBody: Encodable, Sendable {
+        let type: String
+        let id: String
+        let attributes: Attributes
+
+        struct Attributes: Encodable, Sendable {
+            let submitted: Bool
+        }
+    }
+}
+
+private struct CreatedResource: Codable, Sendable {
+    let id: String
+}
+
+private struct DraftItemResource: Codable, Sendable {
+    let id: String
+    let attributes: Attributes?
+    let relationships: Relationships?
+
+    struct Attributes: Codable, Sendable {
+        let state: String?
+    }
+
+    struct Relationships: Codable, Sendable {
+        let appStoreVersion: Version?
+
+        struct Version: Codable, Sendable {
+            let data: ResourceIdentifier?
         }
     }
 }

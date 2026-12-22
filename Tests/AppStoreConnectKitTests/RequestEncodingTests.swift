@@ -19,8 +19,11 @@ struct RequestEncodingTests {
             responses: [
                 .json(["data": [["id": "app-1", "attributes": ["bundleId": "com.example.app"]]]]),  // app lookup
                 .json(["data": [["id": "ver-1", "attributes": ["versionString": "1.0.0"]]]]),  // version lookup
+                .json(["data": [[String: String]]()]),  // draft submissions, none
                 .json(["data": ["id": "ver-1", "attributes": ["versionString": "1.0.0"]]]),  // PATCH releaseType
                 .json(["data": ["id": "sub-1"]]),  // POST reviewSubmissions
+                .json(["data": ["id": "item-1"]]),  // POST reviewSubmissionItems
+                .json(["data": ["id": "sub-1"]]),  // PATCH submitted
             ]
         )
 
@@ -32,19 +35,27 @@ struct RequestEncodingTests {
         )
 
         let sent = bodies.value
-        #expect(sent.count == 2)
+        #expect(sent.count == 4)
+        let data = try sent.map { try #require($0["data"] as? [String: Any]) }
 
-        let patch = try #require(sent.first)
-        let patchData = try #require(patch["data"] as? [String: Any])
-        let attributes = try #require(patchData["attributes"] as? [String: Any])
-        #expect(attributes["releaseType"] as? String == "MANUAL")
-        #expect(attributes["release_type"] == nil)
+        let releaseType = try #require(data[0]["attributes"] as? [String: Any])
+        #expect(releaseType["releaseType"] as? String == "MANUAL")
+        #expect(releaseType["release_type"] == nil)
 
-        let post = try #require(sent.last)
-        let postData = try #require(post["data"] as? [String: Any])
-        let relationships = try #require(postData["relationships"] as? [String: Any])
-        #expect(relationships["appStoreVersion"] != nil)
-        #expect(relationships["app_store_version"] == nil)
+        #expect(data[1]["type"] as? String == "reviewSubmissions")
+        #expect((data[1]["attributes"] as? [String: Any])?["platform"] as? String == "IOS")
+        #expect(relatedIDs(data[1]) == ["app": "app-1"])
+
+        #expect(data[2]["type"] as? String == "reviewSubmissionItems")
+        #expect(relatedIDs(data[2]) == ["reviewSubmission": "sub-1", "appStoreVersion": "ver-1"])
+
+        #expect(data[3]["id"] as? String == "sub-1")
+        #expect((data[3]["attributes"] as? [String: Any])?["submitted"] as? Bool == true)
+    }
+
+    private func relatedIDs(_ data: [String: Any]) -> [String: String] {
+        let relationships = data["relationships"] as? [String: [String: [String: String]]] ?? [:]
+        return relationships.compactMapValues { $0["data"]?["id"] }
     }
 
     @Test("Localization bodies send whatsNew, not whats_new")
