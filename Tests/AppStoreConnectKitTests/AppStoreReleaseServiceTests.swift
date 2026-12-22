@@ -118,10 +118,13 @@ struct AppStoreReleaseServiceTests {
                 appResponse(),
                 // resolveLatestAppStoreVersion -> existing
                 .json(["data": [["id": "ver-9", "attributes": ["versionString": "3.0.0"]]]]),
+                .json(["data": [[String: String]]()]),  // draft submissions, none
                 // PATCH appStoreVersions/ver-9
                 .json(["data": ["id": "ver-9"]]),
                 // POST reviewSubmissions
                 .json(["data": ["id": "sub-42"]]),
+                .json(["data": ["id": "item-1"]]),  // POST reviewSubmissionItems
+                .json(["data": ["id": "sub-42"]]),  // PATCH submitted
             ])
 
         let result = try await AppStoreReleaseService(client: client).submitForReview(
@@ -145,9 +148,13 @@ struct AppStoreReleaseServiceTests {
             responses: [
                 appResponse(),
                 .json(["data": [["id": "ver-9", "attributes": ["versionString": "3.1.0"]]]]),
+                .json(["data": [[String: String]]()]),  // draft submissions, none
                 .json(["data": ["id": "ver-9"]]),  // PATCH
+                .json(["data": NSNull()]),  // no phased release yet
                 .json(["data": ["id": "phased-1"]]),  // POST phased release
                 .json(["data": ["id": "sub-99"]]),  // POST reviewSubmissions
+                .json(["data": ["id": "item-1"]]),  // POST reviewSubmissionItems
+                .json(["data": ["id": "sub-99"]]),  // PATCH submitted
             ])
 
         let result = try await AppStoreReleaseService(client: client).submitForReview(
@@ -167,8 +174,11 @@ struct AppStoreReleaseServiceTests {
             appResponse(),
             .json(["data": [String]()]),  // no existing version
             .json(["data": ["id": "ver-new", "attributes": ["versionString": "4.0.0"]]]),  // POST create
+            .json(["data": [[String: String]]()]),  // draft submissions, none
             .json(["data": ["id": "ver-new"]]),  // PATCH
             .json(["data": ["id": "sub-new"]]),  // POST reviewSubmissions
+            .json(["data": ["id": "item-1"]]),  // POST reviewSubmissionItems
+            .json(["data": ["id": "sub-new"]]),  // PATCH submitted
         ])
 
         let result = try await AppStoreReleaseService(client: client).submitForReview(
