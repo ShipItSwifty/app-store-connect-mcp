@@ -29,9 +29,9 @@ struct AppStoreReleaseServiceTests {
             responses: [
                 appResponse(),
                 // resolveLatestAppStoreVersion
-                .json(["data": [["id": "ver-1", "attributes": ["versionString": "1.0.0"]]]]),
+                .json(["data": [["id": "ver-1", "attributes": ["versionString": "1.0.0", "appVersionState": "PREPARE_FOR_SUBMISSION"]]]]),
                 // resolveAppInfoID
-                .json(["data": [["id": "info-1"]]]),
+                .json(["data": [["id": "info-1", "attributes": ["state": "PREPARE_FOR_SUBMISSION"]]]]),
                 // appInfoLocalizations
                 .json([
                     "data": [
@@ -86,7 +86,7 @@ struct AppStoreReleaseServiceTests {
             appResponse(),
             .json(["data": [String]()]),  // no versions
             // resolveAppInfoID
-            .json(["data": [["id": "info-1"]]]),
+            .json(["data": [["id": "info-1", "attributes": ["state": "PREPARE_FOR_SUBMISSION"]]]]),
             .json(["data": [["id": "ail-en", "attributes": ["locale": "en-US", "name": "Example"]]]]),
         ])
 
@@ -117,7 +117,7 @@ struct AppStoreReleaseServiceTests {
             responses: [
                 appResponse(),
                 // resolveLatestAppStoreVersion -> existing
-                .json(["data": [["id": "ver-9", "attributes": ["versionString": "3.0.0"]]]]),
+                .json(["data": [["id": "ver-9", "attributes": ["versionString": "3.0.0", "appVersionState": "PREPARE_FOR_SUBMISSION"]]]]),
                 .json(["data": [[String: String]]()]),  // draft submissions, none
                 // PATCH appStoreVersions/ver-9
                 .json(["data": ["id": "ver-9"]]),
@@ -147,7 +147,7 @@ struct AppStoreReleaseServiceTests {
             observedPaths: observedPaths,
             responses: [
                 appResponse(),
-                .json(["data": [["id": "ver-9", "attributes": ["versionString": "3.1.0"]]]]),
+                .json(["data": [["id": "ver-9", "attributes": ["versionString": "3.1.0", "appVersionState": "PREPARE_FOR_SUBMISSION"]]]]),
                 .json(["data": [[String: String]]()]),  // draft submissions, none
                 .json(["data": ["id": "ver-9"]]),  // PATCH
                 .json(["data": NSNull()]),  // no phased release yet
@@ -173,7 +173,8 @@ struct AppStoreReleaseServiceTests {
         let client = makeClient(responses: [
             appResponse(),
             .json(["data": [String]()]),  // no existing version
-            .json(["data": ["id": "ver-new", "attributes": ["versionString": "4.0.0"]]]),  // POST create
+            // POST create
+            .json(["data": ["id": "ver-new", "attributes": ["versionString": "4.0.0", "appVersionState": "PREPARE_FOR_SUBMISSION"]]]),
             .json(["data": [[String: String]]()]),  // draft submissions, none
             .json(["data": ["id": "ver-new"]]),  // PATCH
             .json(["data": ["id": "sub-new"]]),  // POST reviewSubmissions
@@ -212,9 +213,9 @@ struct AppStoreReleaseServiceTests {
             responses: [
                 appResponse(),
                 // resolveOrCreateAppStoreVersion -> existing
-                .json(["data": [["id": "ver-1", "attributes": ["versionString": "1.0.0"]]]]),
+                .json(["data": [["id": "ver-1", "attributes": ["versionString": "1.0.0", "appVersionState": "PREPARE_FOR_SUBMISSION"]]]]),
                 // resolveAppInfoID
-                .json(["data": [["id": "info-1"]]]),
+                .json(["data": [["id": "info-1", "attributes": ["state": "PREPARE_FOR_SUBMISSION"]]]]),
                 // upsertAppInfoLocalization: GET existing by locale -> none
                 .json(["data": [String]()]),
                 // POST appInfoLocalizations
@@ -256,8 +257,7 @@ struct AppStoreReleaseServiceTests {
             observedBodies: bodies,
             responses: [
                 appResponse(),
-                .json(["data": [["id": "ver-1", "attributes": ["versionString": "1.0.0"]]]]),
-                .json(["data": [["id": "info-1"]]]),
+                .json(["data": [["id": "ver-1", "attributes": ["versionString": "1.0.0", "appVersionState": "PREPARE_FOR_SUBMISSION"]]]]),
                 .json(["data": []]),  // existing version localization -> none
                 .json(["data": ["id": "avl-new"]]),  // POST version localization
             ]
@@ -290,8 +290,8 @@ struct AppStoreReleaseServiceTests {
             observedMethods: observedMethods,
             responses: [
                 appResponse(),
-                .json(["data": [["id": "ver-1", "attributes": ["versionString": "1.0.0"]]]]),
-                .json(["data": [["id": "info-1"]]]),
+                .json(["data": [["id": "ver-1", "attributes": ["versionString": "1.0.0", "appVersionState": "PREPARE_FOR_SUBMISSION"]]]]),
+                .json(["data": [["id": "info-1", "attributes": ["state": "PREPARE_FOR_SUBMISSION"]]]]),
                 // upsertAppInfoLocalization GET -> existing
                 .json(["data": [["id": "ail-de", "attributes": ["locale": "de-DE", "name": "Alt"]]]]),
                 // PATCH appInfoLocalizations/ail-de

@@ -5,7 +5,7 @@
 **Requires Swift 6.3+** (macOS 26+ / Linux).
 
 ```swift
-.package(url: "https://github.com/ShipItSwifty/app-store-connect-mcp.git", from: "0.5.0"),
+.package(url: "https://github.com/ShipItSwifty/app-store-connect-mcp.git", .upToNextMinor(from: "0.6.0")),
 ```
 
 ```swift
@@ -49,8 +49,18 @@ the REST plumbing. On top of the generic `get` / `post` / `patch` it offers:
 
 #### `AppStoreReleaseService`
 
-Write operations against an app's App Store listing. All three resolve (or create)
-the latest `appStoreVersions` record for the bundle id first.
+Write operations against an app's App Store listing. They pick the iOS version and app info by
+state, not by position: `PREPARE_FOR_SUBMISSION`, `READY_FOR_REVIEW`, `DEVELOPER_REJECTED`,
+`REJECTED`, `METADATA_REJECTED` or `INVALID_BINARY` (a metadata push also accepts
+`WAITING_FOR_REVIEW`, `WAITING_FOR_EXPORT_COMPLIANCE` and `ACCEPTED` when none of those exists).
+Updates to a single field (release notes, description, name, …) use the same states.
+
+A metadata push reads every file first and fails, before any request, on an unreadable file or
+when there is nothing to push. A missing or empty file leaves its field untouched.
+
+A push or submission that fails throws `ASCReleaseError`, with the `phase` (a stable identifier such
+as `upload_version_localization`), what had already been `completed`, and the `underlying` error.
+Nothing is rolled back. An error thrown by `resolveVersionString` is rethrown unchanged.
 
 ```swift
 let service = AppStoreReleaseService(client: client)
@@ -63,6 +73,7 @@ try await service.pushMetadata(bundleID: "com.example.app", directory: "./metada
     "1.4.0"  // called only if a new App Store version must be created
 }
 
+// To submit exactly what was pushed, pass `appStoreVersionID:` instead of the closure.
 // Set the release type, optionally add a phased release, and create a review submission.
 let result = try await service.submitForReview(
     bundleID: "com.example.app",
@@ -71,6 +82,35 @@ let result = try await service.submitForReview(
     resolveVersionString: { "1.4.0" }
 )
 ```
+
+#### Errors
+
+Every error the package defines conforms to `AppStoreConnectError`. Catch that at your boundary
+instead of a list of types, so one added in a later release is handled too. `ascError` is the
+`ASCError` behind it, through any wrapper, or `nil`:
+
+```swift
+do {
+    try await body()
+} catch let error as any AppStoreConnectError {
+    // Keep the caught error's own message: it can name the failed phase and what was completed.
+    let message = error.localizedDescription
+    switch error.ascError {
+    case .apiError(401, _): throw MyError.credentials(message)
+    case .apiError(429, _): throw MyError.rateLimited(message)
+    case .invalidConfiguration: throw MyError.configuration(message)
+    case .apiError, .jwtGenerationFailed, .uploadFailed, .decodingFailed, nil: throw MyError.api(message)
+    @unknown default: throw MyError.api(message)
+    }
+}
+```
+
+`ASCError` may gain cases, so keep the `@unknown default`; the compiler warns without it.
+`ASCReleasePhase` is a struct with static members and may gain values. `apiError` always reports an
+answer that was received; a bundle id no app matches, or a store state that blocks the operation (no
+editable version or app info), is `invalidConfiguration`. Errors the package does not define reach you
+as they are: `URLError`, file system errors, `CancellationError`, shell errors during an upload, and
+whatever your own closure threw.
 
 #### `IPAUploadService` (macOS only)
 

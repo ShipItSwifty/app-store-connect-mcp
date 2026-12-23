@@ -182,7 +182,8 @@ public struct AppStoreSubmissionService: Sendable {
     ///
     /// - Parameter bundleID: The app's bundle identifier.
     /// - Returns: A ``SubmissionStatusReport``.
-    /// - Throws: ``ASCError/apiError(statusCode:body:)`` if the app cannot be resolved.
+    /// - Throws: ``ASCError``: ``ASCError/invalidConfiguration(reason:)`` when no app has that
+    ///   bundle id, ``ASCError/apiError(statusCode:body:)`` when a request is refused.
     public func status(bundleID: String) async throws -> SubmissionStatusReport {
         let app = try await client.app(bundleID: bundleID)
 

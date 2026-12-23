@@ -172,7 +172,7 @@ enum ReviewTools {
         }
         let versions = try await client.appStoreVersions(appID: resolvedAppID, limit: 1)
         guard let version = versions.data.first else {
-            throw ASCError.apiError(statusCode: 404, body: "App '\(resolvedAppID)' has no App Store versions.")
+            throw ASCError.invalidConfiguration(reason: "App '\(resolvedAppID)' has no App Store versions.")
         }
         return version.id
     }

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Build the libraries alongside Google Play from a versioned repository snapshot."""
+"""Build the libraries alongside Google Play from a versioned repository snapshot, and run the
+error bridge a consumer writes, with warnings as errors."""
 
 import json
 from pathlib import Path
@@ -11,6 +12,63 @@ import tempfile
 def run(*args, cwd):
     subprocess.run(args, cwd=cwd, check=True)
 
+
+# The pattern the README recommends. A change that breaks this breaks every consumer.
+BRIDGE = """
+import AppStoreConnectKit
+import Foundation
+
+enum ConsumerError: Error {
+    case credentials(String)
+    case rateLimited(String)
+    case configuration(String)
+    case api(String)
+}
+
+func bridging<T>(_ body: () async throws -> T) async throws -> T {
+    do {
+        return try await body()
+    } catch let error as any AppStoreConnectError {
+        let message = error.localizedDescription
+        switch error.ascError {
+        case .apiError(401, _): throw ConsumerError.credentials(message)
+        case .apiError(429, _): throw ConsumerError.rateLimited(message)
+        case .invalidConfiguration: throw ConsumerError.configuration(message)
+        case .apiError, .jwtGenerationFailed, .uploadFailed, .decodingFailed, nil: throw ConsumerError.api(message)
+        @unknown default: throw ConsumerError.api(message)
+        }
+    }
+}
+
+func phaseName(_ phase: ASCReleasePhase) -> String {
+    switch phase {
+    case .readMetadata: "input"
+    default: phase.rawValue
+    }
+}
+
+struct OwnError: Error {}
+
+func checkBridge() async throws {
+    let limited = ASCReleaseError(
+        phase: .submit, completed: ["step"], underlying: ASCError.apiError(statusCode: 429, body: "slow down"))
+    do {
+        try await bridging { throw limited }
+    } catch ConsumerError.rateLimited(let message) {
+        precondition(message == limited.localizedDescription && message.contains("step"))
+    }
+    do {
+        try await bridging { throw ASCReleaseError(phase: .submit, completed: [], underlying: URLError(.timedOut)) }
+    } catch ConsumerError.api {}
+    do {
+        try await bridging { throw ASCError.invalidConfiguration(reason: "x") }
+    } catch ConsumerError.configuration {}
+    do {
+        try await bridging { throw OwnError() }
+    } catch is OwnError {}
+    precondition(phaseName(.readMetadata) == "input" && phaseName(.submit) == "submit")
+}
+"""
 
 root = Path(__file__).resolve().parent.parent
 with tempfile.TemporaryDirectory(prefix="asc-package-consumer-") as temporary:
@@ -50,7 +108,8 @@ with tempfile.TemporaryDirectory(prefix="asc-package-consumer-") as temporary:
         '.product(name: "AppStoreConnectKit", package: "app-store-connect-mcp"), '
         '.product(name: "AppStoreConnectUploadKit", package: "app-store-connect-mcp"), '
         '.product(name: "GoogleAuthKit", package: "google-play-store-mcp"), '
-        '.product(name: "GooglePlayKit", package: "google-play-store-mcp")])])\n'
+        '.product(name: "GooglePlayKit", package: "google-play-store-mcp")], '
+        'swiftSettings: [.treatAllWarnings(as: .error)])])\n'
     )
     (sources / "main.swift").write_text(
         'import AppStoreConnectKit\n'
@@ -59,6 +118,8 @@ with tempfile.TemporaryDirectory(prefix="asc-package-consumer-") as temporary:
         'let credentials = ASCCredentials(keyID: "example", issuerID: "example", privateKeyPEM: "example")\n'
         'let client = AppStoreConnectClient(credentials: credentials, retryPolicy: .disabled)\n'
         '#if os(macOS)\nlet uploader = IPAUploadService(client: client)\n#endif\n'
+        'try await checkBridge()\n'
     )
-    run("swift", "build", cwd=consumer)
-    print("Versioned downstream library build passed.")
+    (sources / "Bridge.swift").write_text(BRIDGE)
+    run("swift", "run", "Consumer", cwd=consumer)
+    print("Versioned downstream library build and error bridge passed.")

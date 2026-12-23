@@ -102,9 +102,9 @@ enum WriteTools {
         ToolSpec(
             name: "asc_update_whats_new",
             description: """
-                Set the "What's New" release notes for one locale on the app's latest App \
-                Store version. Fails if that version is already in review — a submitted \
-                version cannot be edited. THIS CHANGES PUBLIC-FACING STORE METADATA.
+                Set the "What's New" release notes for one locale on the app's editable App \
+                Store version. Fails if no version is editable, e.g. while one is IN_REVIEW. \
+                THIS CHANGES PUBLIC-FACING STORE METADATA.
                 """,
             arguments: [
                 .string("bundle_id", "The app's bundle identifier.", required: true),
@@ -126,7 +126,7 @@ enum WriteTools {
             name: "asc_update_version_localization",
             description: """
                 Update description, keywords, and/or promotional text for one locale on \
-                the app's latest App Store version. Pass only the fields to change — \
+                the app's editable App Store version. Pass only the fields to change — \
                 omitted fields are left untouched. THIS CHANGES PUBLIC-FACING STORE \
                 METADATA. Description and keywords are locked once a version is in \
                 review; promotional text can still be changed on a READY_FOR_SALE \
@@ -159,7 +159,8 @@ enum WriteTools {
                 level. Pass only the fields to change — omitted fields are left \
                 untouched. THIS CHANGES PUBLIC-FACING STORE METADATA. Unlike \
                 asc_update_version_localization, this is app-wide rather than \
-                version-scoped: it is not blocked while a version is in review.
+                version-scoped. It needs an editable app info, which a live app only has \
+                while a new version is being prepared or awaits review.
                 """,
             arguments: [
                 .string("bundle_id", "The app's bundle identifier.", required: true),
@@ -182,7 +183,7 @@ enum WriteTools {
         ToolSpec(
             name: "asc_submit_for_review",
             description: """
-                Submit the app's latest App Store version to App Review: sets the release \
+                Submit the app's editable App Store version to App Review: sets the release \
                 type, optionally creates a phased release, and creates the review submission. \
                 'version_string' is used only if a new version record has to be created. \
                 THIS SUBMITS THE APP TO APPLE FOR REVIEW — an irreversible, public action. \

@@ -46,6 +46,22 @@ checked by `scripts/check-macos-binary.sh`, and a Linux build, test and static r
 build. The coverage floor is a ratchet: raise it as coverage climbs, don't lower it
 without a reason.
 
+## Errors and other public types that grow
+
+ShipItSwifty and other consumers must keep working when a release adds a case or a type.
+
+- **Every error type a library throws conforms to `AppStoreConnectError`**, internal ones that can
+  escape included. `AppStoreConnectErrorTests` reads the sources and fails on one that does not.
+  Catch the protocol, not a list of types, wherever errors are reported (`Entry.swift`).
+- **A set of values that may grow is a string-backed struct with static members**
+  (`ASCReleasePhase`), with a stable `rawValue` and a separate `description` for people. A public
+  error enum is `@nonexhaustive(warn)`, so a consumer's `switch` is told to add `@unknown default`.
+- **`ASCError.apiError` is only for an answer received over HTTP**, with its real status. When the
+  store's state or a missing record is what stands in the way, throw `invalidConfiguration`.
+- **An error thrown by a caller's closure leaves unchanged**, never wrapped.
+- `scripts/check-package-consumer.py` compiles and runs the bridge a consumer writes, with
+  warnings as errors. Change it only on purpose: consumers have that code.
+
 ## Things that will bite you
 
 - **App Store Connect is camelCase on the wire, in both directions.** The client

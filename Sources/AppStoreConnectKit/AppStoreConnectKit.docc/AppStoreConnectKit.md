@@ -43,6 +43,15 @@ a `POST` may already have been applied.
 For resources this package has no typed model for, ``AppStoreConnectClient/getRaw(_:query:)``
 returns Apple's JSON verbatim.
 
+### Handling errors
+
+Every error this package defines conforms to ``AppStoreConnectError``. Catch that rather than
+``ASCError`` alone, so an error type added later is handled too, and end a `switch` over
+``AppStoreConnectError/ascError`` with `@unknown default`: ``ASCError`` may gain cases.
+``ASCError/apiError(statusCode:body:)`` always reports an answer that was received. A bundle id no
+app matches, or a store state that blocks the operation, is an
+``ASCError/invalidConfiguration(reason:)``.
+
 ### Pagination
 
 List endpoints return one page at a time. The typed helpers use
@@ -63,7 +72,9 @@ the collection is exhausted or `limit` resources have been collected. A non-nil
 
 - ``AppStoreConnectClient``
 - ``ASCCredentials``
+- ``AppStoreConnectError``
 - ``ASCError``
+- ``JWTGeneratorError``
 - ``JWTGenerator``
 - ``RateLimiter``
 - ``RateLimitStatus``
@@ -99,6 +110,8 @@ the collection is exhausted or `limit` resources have been collected. A non-nil
 
 - ``AppStoreReleaseService``
 - ``AppStoreSubmissionService``
+- ``ASCReleaseError``
+- ``ASCReleasePhase``
 
 ### In-app purchases and subscriptions
 

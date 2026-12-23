@@ -47,6 +47,9 @@ public struct AppStoreReleaseService: Sendable {
 
     /// Downloads App Store metadata localizations to the local filesystem.
     ///
+    /// Reads the editable version and app info when there is one, else the one in review, else the
+    /// live one.
+    ///
     /// For each locale, creates a subdirectory under `directory` and writes
     /// `name.txt`, `subtitle.txt`, `description.txt`, `keywords.txt`, `release_notes.txt`,
     /// and `promotional_text.txt`.
@@ -55,14 +58,19 @@ public struct AppStoreReleaseService: Sendable {
     ///   - bundleID: The app's bundle identifier used to look up the ASC app.
     ///   - directory: Local directory path where locale subdirectories will be written.
     /// - Returns: A `MetadataSyncResult` summarising how many locales were processed.
-    /// - Throws: `ASCError.apiError` if the app or API calls fail.
+    /// - Throws: ``ASCError``, or a file system error when a file cannot be written.
     public func pullMetadata(
         bundleID: String,
         directory: String
     ) async throws -> MetadataSyncResult {
         let app = try await client.app(bundleID: bundleID)
-        let appStoreVersion = try await resolveLatestAppStoreVersion(appID: app.id)
-        let appInfoID = try await resolveAppInfoID(appID: app.id)
+        let versions = try await appStoreVersions(appID: app.id)
+        let unfinished = versions.filter { !VersionStates.finished.contains($0.lifecycleState ?? "") }
+        let appStoreVersion =
+            versions.first(inOrderOf: VersionStates.editable)
+            ?? unfinished.max { ($0.attributes?.createdDate ?? "") < ($1.attributes?.createdDate ?? "") }
+            ?? versions.first(inOrderOf: VersionStates.live)
+        let appInfoID = try await resolveReadableAppInfoID(appID: app.id)
 
         // App info localizations hang off an app info, not the app: Apple documents no
         // `GET /v1/apps/{id}/appInfoLocalizations`.
@@ -121,59 +129,72 @@ public struct AppStoreReleaseService: Sendable {
     ///
     /// Reads locale subdirectories from `directory` and upserts `name`, `subtitle`,
     /// `description`, `keywords`, `whatsNew` (release notes), and `promotionalText`
-    /// for each locale.
+    /// for each locale, in locale order. Every file is read before the first request, so an
+    /// unreadable one changes nothing, as does a directory with nothing to push. An absent or empty
+    /// file leaves its field untouched.
+    ///
+    /// The target is the app's editable iOS version: `PREPARE_FOR_SUBMISSION`, `READY_FOR_REVIEW`,
+    /// `DEVELOPER_REJECTED`, `REJECTED`, `METADATA_REJECTED` or `INVALID_BINARY`, else one in
+    /// `WAITING_FOR_REVIEW`, `WAITING_FOR_EXPORT_COMPLIANCE` or `ACCEPTED`. A new version is created
+    /// when there is none and every other version is live or replaced. When promotional text is the
+    /// only thing to change and no version is editable, the live version is updated instead.
     ///
     /// - Parameters:
     ///   - bundleID: The app's bundle identifier used to look up the ASC app.
     ///   - directory: Local directory containing locale subdirectories with metadata files.
     ///   - resolveVersionString: Called only when a new App Store version must be created;
-    ///     returns the marketing version string (e.g. `"1.4.0"`).
-    /// - Returns: A `MetadataSyncResult` summarising how many locales were processed.
-    /// - Throws: `ASCError.apiError` if the app or API calls fail.
+    ///     returns the marketing version string (e.g. `"1.4.0"`). An error it throws reaches you
+    ///     unchanged, before anything was changed in App Store Connect.
+    /// - Returns: A `MetadataSyncResult` summarising how many locales had something to push.
+    /// - Throws: ``ASCReleaseError``, `CancellationError`, or what `resolveVersionString` threw.
     public func pushMetadata(
         bundleID: String,
         directory: String,
         resolveVersionString: @Sendable () async throws -> String
     ) async throws -> MetadataSyncResult {
-        let app = try await client.app(bundleID: bundleID)
-        let appStoreVersion = try await resolveOrCreateAppStoreVersion(
-            appID: app.id,
-            resolveVersionString: resolveVersionString
-        )
-        let appInfoID = try await resolveAppInfoID(appID: app.id)
-        let localeDirs = (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []
-        var localeCount = 0
+        try await reportingProgress(startingAt: .readMetadata) { progress in
+            let locales = try LocalizedMetadata.snapshot(directory: directory)
 
-        for locale in localeDirs {
-            let localeDir = "\(directory)/\(locale)"
-            var isDirectory: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: localeDir, isDirectory: &isDirectory), isDirectory.boolValue else {
-                continue
-            }
+            progress.phase = .lookUpApp
+            let app = try await client.app(bundleID: bundleID)
 
-            let metadata = LocalizedMetadata(
-                locale: locale,
-                name: try? readTrimmedText(at: "\(localeDir)/name.txt"),
-                subtitle: try? readTrimmedText(at: "\(localeDir)/subtitle.txt"),
-                description: try? readTrimmedText(at: "\(localeDir)/description.txt"),
-                keywords: try? readTrimmedText(at: "\(localeDir)/keywords.txt"),
-                whatsNew: try? readTrimmedText(at: "\(localeDir)/release_notes.txt"),
-                promotionalText: try? readTrimmedText(at: "\(localeDir)/promotional_text.txt")
+            progress.phase = .resolveVersion
+            let versionID = try await resolveOrCreateVersion(
+                appID: app.id,
+                usableStates: VersionStates.editable,
+                preferLive: locales.allSatisfy(\.changesOnlyPromotionalText),
+                progress: &progress,
+                resolveVersionString: resolveVersionString
             )
 
-            try await upsertAppInfoLocalization(appInfoID: appInfoID, metadata: metadata)
-            try await upsertAppStoreVersionLocalization(appStoreVersionID: appStoreVersion.id, metadata: metadata)
-            localeCount += 1
-        }
+            var appInfoID: String?
+            if locales.contains(where: \.hasAppInfoFields) {
+                progress.phase = .resolveAppInfo
+                appInfoID = try await resolveEditableAppInfoID(appID: app.id)
+            }
 
-        return MetadataSyncResult(
-            localesProcessed: localeCount,
-            appID: app.id,
-            appStoreVersionID: appStoreVersion.id
-        )
+            for metadata in locales {
+                if let appInfoID {
+                    progress.phase = .uploadAppInfoLocalization
+                    if try await upsertAppInfoLocalization(appInfoID: appInfoID, metadata: metadata) {
+                        progress.completed.append("uploaded name/subtitle for \(metadata.locale)")
+                    }
+                }
+                progress.phase = .uploadVersionLocalization
+                if try await upsertAppStoreVersionLocalization(appStoreVersionID: versionID, metadata: metadata) {
+                    progress.completed.append("uploaded the version localization for \(metadata.locale)")
+                }
+            }
+
+            return MetadataSyncResult(localesProcessed: locales.count, appID: app.id, appStoreVersionID: versionID)
+        }
     }
 
-    /// Submits the current App Store version for App Review.
+    /// Submits the app's editable App Store version for App Review.
+    ///
+    /// The version is the one in `PREPARE_FOR_SUBMISSION`, `READY_FOR_REVIEW`, `DEVELOPER_REJECTED`,
+    /// `REJECTED`, `METADATA_REJECTED` or `INVALID_BINARY`. A new one is created when there is none
+    /// and every other version is live or replaced.
     ///
     /// Sets the release type (`AFTER_APPROVAL` or `MANUAL`), optionally creates a phased
     /// release schedule, then submits in the three steps App Store Connect asks for: a review
@@ -184,59 +205,149 @@ public struct AppStoreReleaseService: Sendable {
     ///   - bundleID: The app's bundle identifier used to look up the ASC app.
     ///   - automaticRelease: If `true`, the build is released automatically after approval.
     ///   - phasedRelease: If `true`, a phased-release schedule is created.
-    ///   - resolveVersionString: Called only when a new App Store version must be created.
+    ///   - resolveVersionString: Called only when a new App Store version must be created. An error
+    ///     it throws reaches you unchanged, before anything was changed in App Store Connect.
     /// - Returns: A `ReviewSubmissionResult` with the version and submission IDs.
-    /// - Throws: `ASCError.apiError` if the app or API calls fail, or
-    ///   ``ASCError/invalidConfiguration(reason:)`` before anything is changed when the app's draft
-    ///   submission holds something other than this version, which submitting would send too.
+    /// - Throws: ``ASCReleaseError``, `CancellationError`, or what `resolveVersionString` threw.
+    ///   An app whose draft submission holds something other than this version fails in
+    ///   ``ASCReleasePhase/checkDraftSubmission``, since submitting would send that too.
     public func submitForReview(
         bundleID: String,
         automaticRelease: Bool,
         phasedRelease: Bool,
         resolveVersionString: @Sendable () async throws -> String
     ) async throws -> ReviewSubmissionResult {
-        let app = try await client.app(bundleID: bundleID)
-        let appStoreVersion = try await resolveOrCreateAppStoreVersion(
-            appID: app.id,
-            resolveVersionString: resolveVersionString
+        try await reportingProgress(startingAt: .lookUpApp) { progress in
+            let app = try await client.app(bundleID: bundleID)
+            progress.phase = .resolveVersion
+            let versionID = try await resolveOrCreateVersion(
+                appID: app.id,
+                usableStates: VersionStates.submittable,
+                preferLive: false,
+                progress: &progress,
+                resolveVersionString: resolveVersionString
+            )
+            return try await submit(
+                appID: app.id,
+                versionID: versionID,
+                automaticRelease: automaticRelease,
+                phasedRelease: phasedRelease,
+                progress: &progress
+            )
+        }
+    }
+
+    /// Submits a known App Store version for App Review, without looking it up again.
+    ///
+    /// Pass the ``MetadataSyncResult/appStoreVersionID`` of a preceding push to submit exactly the
+    /// version that was synced. The version is read first and must be an iOS version of this app in
+    /// `PREPARE_FOR_SUBMISSION`, `READY_FOR_REVIEW`, `DEVELOPER_REJECTED`, `REJECTED`,
+    /// `METADATA_REJECTED` or `INVALID_BINARY`; nothing is changed otherwise. Then behaves as
+    /// ``submitForReview(bundleID:automaticRelease:phasedRelease:resolveVersionString:)``.
+    ///
+    /// - Parameters:
+    ///   - bundleID: The app's bundle identifier used to look up the ASC app.
+    ///   - appStoreVersionID: The `appStoreVersions` id to submit.
+    ///   - automaticRelease: If `true`, the build is released automatically after approval.
+    ///   - phasedRelease: If `true`, a phased-release schedule is created.
+    /// - Returns: A `ReviewSubmissionResult` with the version and submission IDs.
+    /// - Throws: ``ASCReleaseError``, or `CancellationError`.
+    public func submitForReview(
+        bundleID: String,
+        appStoreVersionID: String,
+        automaticRelease: Bool,
+        phasedRelease: Bool
+    ) async throws -> ReviewSubmissionResult {
+        try await reportingProgress(startingAt: .lookUpApp) { progress in
+            let app = try await client.app(bundleID: bundleID)
+            progress.phase = .resolveVersion
+            try await requireSubmittableVersion(id: appStoreVersionID, appID: app.id)
+            return try await submit(
+                appID: app.id,
+                versionID: appStoreVersionID,
+                automaticRelease: automaticRelease,
+                phasedRelease: phasedRelease,
+                progress: &progress
+            )
+        }
+    }
+
+    private func requireSubmittableVersion(id: String, appID: String) async throws {
+        let response: ASCResponse<SubmittedVersionResource> = try await client.get(
+            "/v1/appStoreVersions/\(id)",
+            query: ["include": "app"]
         )
+        let version = response.data
+        if let owner = version.relationships?.app?.data?.id, owner != appID {
+            throw ASCError.invalidConfiguration(reason: "App Store version '\(id)' belongs to another app.")
+        }
+        if let platform = version.attributes?.platform, platform != "IOS" {
+            throw ASCError.invalidConfiguration(reason: "App Store version '\(id)' is for \(platform), not IOS.")
+        }
+        let state = version.attributes?.appVersionState ?? version.attributes?.appStoreState
+        guard let state, VersionStates.submittable.contains(state) else {
+            throw ASCError.invalidConfiguration(
+                reason: """
+                    App Store version '\(id)' is \(state ?? "in an unknown state") and cannot be submitted. The \
+                    states that can be are \(VersionStates.submittable.joined(separator: ", ")).
+                    """
+            )
+        }
+    }
 
-        let draft = try await draftSubmission(appID: app.id, versionID: appStoreVersion.id)
+    private func submit(
+        appID: String,
+        versionID: String,
+        automaticRelease: Bool,
+        phasedRelease: Bool,
+        progress: inout ReleaseProgress
+    ) async throws -> ReviewSubmissionResult {
+        progress.phase = .checkDraftSubmission
+        let draft = try await draftSubmission(appID: appID, versionID: versionID)
 
+        progress.phase = .setReleaseType
         let releaseType = automaticRelease || phasedRelease ? "AFTER_APPROVAL" : "MANUAL"
         let _: ASCResponse<AppStoreVersionResource> = try await client.patch(
-            "/v1/appStoreVersions/\(appStoreVersion.id)",
+            "/v1/appStoreVersions/\(versionID)",
             body: AppStoreVersionUpdateRequest(
                 data: .init(
                     type: "appStoreVersions",
-                    id: appStoreVersion.id,
+                    id: versionID,
                     attributes: .init(releaseType: releaseType)
                 )
             )
         )
+        progress.completed.append("set release type \(releaseType) on version \(versionID)")
 
-        if phasedRelease, try await client.phasedRelease(versionID: appStoreVersion.id) == nil {
-            let _: ASCResponse<AppStoreVersionPhasedReleaseResource> = try await client.post(
-                "/v1/appStoreVersionPhasedReleases",
-                body: AppStoreVersionPhasedReleaseCreateRequest(
-                    data: .init(
-                        type: "appStoreVersionPhasedReleases",
-                        relationships: .init(
-                            appStoreVersion: .init(data: .init(type: "appStoreVersions", id: appStoreVersion.id))
+        if phasedRelease {
+            progress.phase = .createPhasedRelease
+            if try await client.phasedRelease(versionID: versionID) == nil {
+                let _: ASCResponse<AppStoreVersionPhasedReleaseResource> = try await client.post(
+                    "/v1/appStoreVersionPhasedReleases",
+                    body: AppStoreVersionPhasedReleaseCreateRequest(
+                        data: .init(
+                            type: "appStoreVersionPhasedReleases",
+                            relationships: .init(
+                                appStoreVersion: .init(data: .init(type: "appStoreVersions", id: versionID))
+                            )
                         )
                     )
                 )
-            )
+                progress.completed.append("created the phased release")
+            }
         }
 
         let submissionID: String
         if let draft {
             submissionID = draft.id
         } else {
-            submissionID = try await createSubmission(appID: app.id)
+            progress.phase = .createSubmission
+            submissionID = try await createSubmission(appID: appID)
+            progress.completed.append("created review submission \(submissionID)")
         }
 
         if draft?.holdsVersion != true {
+            progress.phase = .addSubmissionItem
             let _: ASCResponse<CreatedResource> = try await client.post(
                 "/v1/reviewSubmissionItems",
                 body: ReviewSubmissionItemCreateRequest(
@@ -244,13 +355,15 @@ public struct AppStoreReleaseService: Sendable {
                         type: "reviewSubmissionItems",
                         relationships: .init(
                             reviewSubmission: .init(data: .init(type: "reviewSubmissions", id: submissionID)),
-                            appStoreVersion: .init(data: .init(type: "appStoreVersions", id: appStoreVersion.id))
+                            appStoreVersion: .init(data: .init(type: "appStoreVersions", id: versionID))
                         )
                     )
                 )
             )
+            progress.completed.append("added version \(versionID) to review submission \(submissionID)")
         }
 
+        progress.phase = .submit
         let _: ASCResponse<ReviewSubmissionResource> = try await client.patch(
             "/v1/reviewSubmissions/\(submissionID)",
             body: ReviewSubmissionUpdateRequest(
@@ -258,8 +371,8 @@ public struct AppStoreReleaseService: Sendable {
             )
         )
 
-        logger.info("Submitted review submission '\(submissionID)' for version '\(appStoreVersion.id)'")
-        return ReviewSubmissionResult(appStoreVersionID: appStoreVersion.id, reviewSubmissionID: submissionID)
+        logger.info("Submitted review submission '\(submissionID)' for version '\(versionID)'")
+        return ReviewSubmissionResult(appStoreVersionID: versionID, reviewSubmissionID: submissionID)
     }
 
     /// The app's not-yet-submitted iOS review submission, if it has one. App Store Connect allows
@@ -280,7 +393,7 @@ public struct AppStoreReleaseService: Sendable {
             throw ASCError.invalidConfiguration(
                 reason: """
                     The app already has a draft review submission with other items in it. Submit or remove \
-                    that draft in App Store Connect, then try again. Nothing was changed.
+                    that draft in App Store Connect, then try again.
                     """
             )
         }
@@ -301,7 +414,7 @@ public struct AppStoreReleaseService: Sendable {
         return created.data.id
     }
 
-    /// Updates one locale's "What's New" text on the app's latest App Store version.
+    /// Updates one locale's "What's New" text on the app's editable App Store version.
     ///
     /// ``pushMetadata(bundleID:directory:resolveVersionString:)`` syncs every field of
     /// every locale from a directory of files, which is the wrong shape for changing a
@@ -313,18 +426,13 @@ public struct AppStoreReleaseService: Sendable {
     ///   - locale: The locale to update, e.g. `en-US`.
     ///   - whatsNew: The release-notes text.
     /// - Returns: The App Store version that was updated.
-    /// - Throws: ``ASCError/apiError(statusCode:body:)`` when the app has no editable
-    ///   version — a version already in review cannot be edited.
+    /// - Throws: ``ASCError/invalidConfiguration(reason:)`` when the app has no editable
+    ///   version (see ``pushMetadata(bundleID:directory:resolveVersionString:)`` for the states).
     @discardableResult
     public func updateWhatsNew(bundleID: String, locale: String, whatsNew: String) async throws -> String {
         let app = try await client.app(bundleID: bundleID)
-        guard let version = try await resolveLatestAppStoreVersion(appID: app.id) else {
-            throw ASCError.apiError(
-                statusCode: 404,
-                body: "App '\(bundleID)' has no App Store version to update."
-            )
-        }
-        try await upsertAppStoreVersionLocalization(
+        let version = try await versionToUpdate(appID: app.id, bundleID: bundleID, allowingLive: false)
+        _ = try await upsertAppStoreVersionLocalization(
             appStoreVersionID: version.id,
             metadata: LocalizedMetadata(
                 locale: locale,
@@ -341,8 +449,8 @@ public struct AppStoreReleaseService: Sendable {
     }
 
     /// Updates description, keywords, and/or promotional text for one locale on the
-    /// app's latest App Store version. Pass only the fields to change — the rest are
-    /// left untouched.
+    /// app's editable App Store version. Pass only the fields to change — the rest are
+    /// left untouched. Promotional text alone goes to the live version when none is editable.
     @discardableResult
     public func updateVersionLocalization(
         bundleID: String,
@@ -357,13 +465,8 @@ public struct AppStoreReleaseService: Sendable {
             )
         }
         let app = try await client.app(bundleID: bundleID)
-        guard let version = try await resolveLatestAppStoreVersion(appID: app.id) else {
-            throw ASCError.apiError(
-                statusCode: 404,
-                body: "App '\(bundleID)' has no App Store version to update."
-            )
-        }
-        try await upsertAppStoreVersionLocalization(
+        let version = try await versionToUpdate(appID: app.id, bundleID: bundleID, allowingLive: description == nil && keywords == nil)
+        _ = try await upsertAppStoreVersionLocalization(
             appStoreVersionID: version.id,
             metadata: LocalizedMetadata(
                 locale: locale,
@@ -391,8 +494,8 @@ public struct AppStoreReleaseService: Sendable {
             throw ASCError.invalidConfiguration(reason: "Pass at least one of name or subtitle.")
         }
         let app = try await client.app(bundleID: bundleID)
-        let appInfoID = try await resolveAppInfoID(appID: app.id)
-        try await upsertAppInfoLocalization(
+        let appInfoID = try await resolveEditableAppInfoID(appID: app.id)
+        _ = try await upsertAppInfoLocalization(
             appInfoID: appInfoID,
             metadata: LocalizedMetadata(
                 locale: locale,
@@ -408,36 +511,91 @@ public struct AppStoreReleaseService: Sendable {
         return appInfoID
     }
 
-    private func resolveLatestAppStoreVersion(appID: String) async throws -> AppStoreVersionResource? {
-        let response: ASCListResponse<AppStoreVersionResource> = try await client.get(
+    private func appStoreVersions(appID: String) async throws -> [AppStoreVersionResource] {
+        let response: ASCListResponse<AppStoreVersionResource> = try await client.getAll(
             "/v1/apps/\(appID)/appStoreVersions",
-            query: ["filter[platform]": "IOS", "limit": "1"]
+            query: ["filter[platform]": "IOS"],
+            limit: .max
         )
-        return response.data.first
+        return response.data
     }
 
-    private func resolveAppInfoID(appID: String) async throws -> String {
-        let response: ASCListResponse<AppInfoResource> = try await client.get(
+    private func appInfos(appID: String) async throws -> [AppInfoResource] {
+        let response: ASCListResponse<AppInfoResource> = try await client.getAll(
             "/v1/apps/\(appID)/appInfos",
-            query: ["limit": "1"]
+            limit: AppStoreConnectClient.maxPageSize
         )
-
-        guard let appInfo = response.data.first else {
-            throw ASCError.apiError(statusCode: 404, body: "App info for app '\(appID)' not found in App Store Connect")
-        }
-
-        return appInfo.id
+        return response.data.sorted { $0.id < $1.id }
     }
 
-    private func resolveOrCreateAppStoreVersion(
+    private func resolveEditableAppInfoID(appID: String) async throws -> String {
+        let infos = try await appInfos(appID: appID)
+        for state in AppInfoStates.editable {
+            if let info = infos.first(where: { $0.lifecycleState == state }) { return info.id }
+        }
+        let found = infos.map { $0.lifecycleState ?? "unknown" }.joined(separator: ", ")
+        throw ASCError.invalidConfiguration(
+            reason: "App '\(appID)' has no editable app info (states found: \(found.isEmpty ? "none" : found))."
+        )
+    }
+
+    private func resolveReadableAppInfoID(appID: String) async throws -> String {
+        let infos = try await appInfos(appID: appID)
+        let editable = AppInfoStates.editable.lazy.compactMap { state in
+            infos.first { $0.lifecycleState == state }
+        }.first
+        let unfinished = infos.first { !AppInfoStates.finished.contains($0.lifecycleState ?? "") }
+        guard let info = editable ?? unfinished ?? infos.first else {
+            throw ASCError.invalidConfiguration(reason: "App '\(appID)' has no app info in App Store Connect.")
+        }
+        return info.id
+    }
+
+    private func versionToUpdate(
         appID: String,
-        resolveVersionString: @Sendable () async throws -> String
+        bundleID: String,
+        allowingLive: Bool
     ) async throws -> AppStoreVersionResource {
-        if let existing = try await resolveLatestAppStoreVersion(appID: appID) {
-            return existing
+        let versions = try await appStoreVersions(appID: appID)
+        let live = allowingLive ? versions.first(inOrderOf: VersionStates.live) : nil
+        guard let version = versions.first(inOrderOf: VersionStates.editable) ?? live else {
+            let found = versions.isEmpty ? "it has none" : versions.stateSummary
+            throw ASCError.invalidConfiguration(
+                reason: "App '\(bundleID)' has no editable App Store version to update: \(found)."
+            )
+        }
+        return version
+    }
+
+    /// The id of the version in one of `usableStates`, creating a version when there is none and
+    /// nothing unfinished stands in the way.
+    private func resolveOrCreateVersion(
+        appID: String,
+        usableStates: [String],
+        preferLive: Bool,
+        progress: inout ReleaseProgress,
+        resolveVersionString: @Sendable () async throws -> String
+    ) async throws -> String {
+        let versions = try await appStoreVersions(appID: appID)
+        if let usable = versions.first(inOrderOf: usableStates) { return usable.id }
+        if preferLive, let live = versions.first(inOrderOf: VersionStates.live) { return live.id }
+
+        let blocking = versions.filter { !VersionStates.finished.contains($0.lifecycleState ?? "") }
+        guard blocking.isEmpty else {
+            throw ASCError.invalidConfiguration(
+                reason: """
+                    No App Store version can be used and a new one cannot be created yet: \(blocking.stateSummary). \
+                    The states that can be used are \(usableStates.joined(separator: ", ")).
+                    """
+            )
         }
 
-        let versionString = try await resolveVersionString()
+        let versionString: String
+        do {
+            versionString = try await resolveVersionString()
+        } catch {
+            throw CallerError(underlying: error)
+        }
         let created: ASCResponse<AppStoreVersionResource> = try await client.post(
             "/v1/appStoreVersions",
             body: AppStoreVersionCreateRequest(
@@ -448,11 +606,13 @@ public struct AppStoreReleaseService: Sendable {
                 )
             )
         )
-        return created.data
+        progress.completed.append("created App Store version \(versionString) (\(created.data.id))")
+        return created.data.id
     }
 
-    private func upsertAppInfoLocalization(appInfoID: String, metadata: LocalizedMetadata) async throws {
-        guard metadata.name != nil || metadata.subtitle != nil else { return }
+    /// Returns `false` when `metadata` has nothing for the app info.
+    private func upsertAppInfoLocalization(appInfoID: String, metadata: LocalizedMetadata) async throws -> Bool {
+        guard metadata.hasAppInfoFields else { return false }
 
         let existing: ASCListResponse<AppInfoLocalizationResource> = try await client.get(
             "/v1/appInfos/\(appInfoID)/appInfoLocalizations",
@@ -488,13 +648,15 @@ public struct AppStoreReleaseService: Sendable {
                 )
             )
         }
+        return true
     }
 
-    private func upsertAppStoreVersionLocalization(appStoreVersionID: String, metadata: LocalizedMetadata) async throws {
-        guard
-            metadata.description != nil || metadata.keywords != nil || metadata.whatsNew != nil
-                || metadata.promotionalText != nil
-        else { return }
+    /// Returns `false` when `metadata` has nothing for the version.
+    private func upsertAppStoreVersionLocalization(
+        appStoreVersionID: String,
+        metadata: LocalizedMetadata
+    ) async throws -> Bool {
+        guard metadata.hasVersionFields else { return false }
 
         let existing: ASCListResponse<AppStoreVersionLocalizationResource> = try await client.get(
             "/v1/appStoreVersions/\(appStoreVersionID)/appStoreVersionLocalizations",
@@ -537,27 +699,13 @@ public struct AppStoreReleaseService: Sendable {
                 )
             )
         }
+        return true
     }
 
     private func writeIfPresent(_ value: String?, to path: String) throws {
         guard let value, !value.isEmpty else { return }
         try value.write(toFile: path, atomically: true, encoding: .utf8)
     }
-
-    private func readTrimmedText(at path: String) throws -> String {
-        try String(contentsOfFile: path, encoding: .utf8)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-}
-
-private struct LocalizedMetadata: Sendable {
-    let locale: String
-    let name: String?
-    let subtitle: String?
-    let description: String?
-    let keywords: String?
-    let whatsNew: String?
-    let promotionalText: String?
 }
 
 private struct AppInfoLocalizationResource: Codable, Sendable {
@@ -571,8 +719,36 @@ private struct AppInfoLocalizationResource: Codable, Sendable {
     }
 }
 
+private struct SubmittedVersionResource: Codable, Sendable {
+    let id: String
+    let attributes: AppStoreVersionResource.Attributes?
+    let relationships: Relationships?
+
+    struct Relationships: Codable, Sendable {
+        let app: ToOne?
+    }
+
+    struct ToOne: Codable, Sendable {
+        let data: Identifier?
+    }
+
+    struct Identifier: Codable, Sendable {
+        let id: String
+    }
+}
+
 private struct AppInfoResource: Codable, Sendable {
     let id: String
+    let attributes: Attributes?
+
+    struct Attributes: Codable, Sendable {
+        let state: String?
+        let appStoreState: String?
+    }
+
+    var lifecycleState: String? {
+        attributes?.state ?? attributes?.appStoreState
+    }
 }
 
 private struct AppInfoLocalizationCreateRequest: Encodable, Sendable {

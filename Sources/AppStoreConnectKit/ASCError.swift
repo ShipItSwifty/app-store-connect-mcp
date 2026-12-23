@@ -2,10 +2,17 @@ import Foundation
 
 /// Errors thrown by ``AppStoreConnectClient`` and the services built on top of it.
 ///
-/// Consumers that need their own error taxonomy (for example a CLI mapping cases to
-/// exit codes) should catch `ASCError` at their boundary and translate it.
+/// Some operations throw another type that wraps this one. Consumers that need their own error
+/// taxonomy (for example a CLI mapping cases to exit codes) should catch ``AppStoreConnectError``
+/// at their boundary and translate its ``AppStoreConnectError/ascError``.
+///
+/// - Important: A later release may add cases. End a `switch` over this type with
+///   `@unknown default`; the compiler warns when it is missing.
+@nonexhaustive(warn)
 public enum ASCError: Error, Sendable {
-    /// The App Store Connect API returned a non-2xx HTTP status.
+    /// App Store Connect, or the host of a download, sent an HTTP answer that cannot be used:
+    /// usually a non-2xx status. `statusCode` is the one received, or `0` when the response was
+    /// not an HTTP response.
     case apiError(statusCode: Int, body: String)
 
     /// JWT generation failed (bad key, missing fields, unsupported encoding).
@@ -14,7 +21,9 @@ public enum ASCError: Error, Sendable {
     /// An asset upload to App Store Connect failed after any retries.
     case uploadFailed(asset: String, reason: String)
 
-    /// A request could not be built or credentials were missing/invalid.
+    /// The operation cannot run with what it was given: a request could not be built, credentials
+    /// are missing or invalid, no app matches the bundle id, or no version or app info is in a
+    /// state that allows it.
     case invalidConfiguration(reason: String)
 
     /// A 2xx response body did not match the model this package expects. Carries the
@@ -23,7 +32,7 @@ public enum ASCError: Error, Sendable {
     case decodingFailed(path: String, type: String, underlying: any Error)
 }
 
-extension ASCError: LocalizedError {
+extension ASCError {
     /// A human-readable description of the error.
     public var errorDescription: String? {
         switch self {

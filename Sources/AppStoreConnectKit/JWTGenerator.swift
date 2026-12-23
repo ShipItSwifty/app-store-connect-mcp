@@ -224,6 +224,10 @@ public actor JWTGenerator {
 // MARK: - JWTGeneratorError
 
 /// Errors thrown by ``JWTGenerator`` before reaching the JWT-signing layer.
+///
+/// - Important: A later release may add cases. End a `switch` over this type with
+///   `@unknown default`; the compiler warns when it is missing.
+@nonexhaustive(warn)
 public enum JWTGeneratorError: Error, Sendable {
     /// The private key data could not be decoded as UTF-8 PEM text.
     case invalidKeyEncoding

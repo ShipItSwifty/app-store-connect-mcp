@@ -23,7 +23,7 @@ Three products:
 **Requires Swift 6.3+** (macOS 26+ / Linux).
 
 ```swift
-.package(url: "https://github.com/ShipItSwifty/app-store-connect-mcp.git", from: "0.5.0"),
+.package(url: "https://github.com/ShipItSwifty/app-store-connect-mcp.git", .upToNextMinor(from: "0.6.0")),
 ```
 
 ```swift
@@ -67,8 +67,18 @@ the REST plumbing. On top of the generic `get` / `post` / `patch` it offers:
 
 #### `AppStoreReleaseService`
 
-Write operations against an app's App Store listing. All three resolve (or create)
-the latest `appStoreVersions` record for the bundle id first.
+Write operations against an app's App Store listing. They pick the iOS version and app info by
+state, not by position: `PREPARE_FOR_SUBMISSION`, `READY_FOR_REVIEW`, `DEVELOPER_REJECTED`,
+`REJECTED`, `METADATA_REJECTED` or `INVALID_BINARY` (a metadata push also accepts
+`WAITING_FOR_REVIEW`, `WAITING_FOR_EXPORT_COMPLIANCE` and `ACCEPTED` when none of those exists).
+Updates to a single field (release notes, description, name, …) use the same states.
+
+A metadata push reads every file first and fails, before any request, on an unreadable file or
+when there is nothing to push. A missing or empty file leaves its field untouched.
+
+A push or submission that fails throws `ASCReleaseError`, with the `phase` (a stable identifier such
+as `upload_version_localization`), what had already been `completed`, and the `underlying` error.
+Nothing is rolled back. An error thrown by `resolveVersionString` is rethrown unchanged.
 
 ```swift
 let service = AppStoreReleaseService(client: client)
@@ -81,6 +91,7 @@ try await service.pushMetadata(bundleID: "com.example.app", directory: "./metada
     "1.4.0"  // called only if a new App Store version must be created
 }
 
+// To submit exactly what was pushed, pass `appStoreVersionID:` instead of the closure.
 // Set the release type, optionally add a phased release, and submit the version for review.
 let result = try await service.submitForReview(
     bundleID: "com.example.app",
@@ -89,6 +100,35 @@ let result = try await service.submitForReview(
     resolveVersionString: { "1.4.0" }
 )
 ```
+
+#### Errors
+
+Every error the package defines conforms to `AppStoreConnectError`. Catch that at your boundary
+instead of a list of types, so one added in a later release is handled too. `ascError` is the
+`ASCError` behind it, through any wrapper, or `nil`:
+
+```swift
+do {
+    try await body()
+} catch let error as any AppStoreConnectError {
+    // Keep the caught error's own message: it can name the failed phase and what was completed.
+    let message = error.localizedDescription
+    switch error.ascError {
+    case .apiError(401, _): throw MyError.credentials(message)
+    case .apiError(429, _): throw MyError.rateLimited(message)
+    case .invalidConfiguration: throw MyError.configuration(message)
+    case .apiError, .jwtGenerationFailed, .uploadFailed, .decodingFailed, nil: throw MyError.api(message)
+    @unknown default: throw MyError.api(message)
+    }
+}
+```
+
+`ASCError` may gain cases, so keep the `@unknown default`; the compiler warns without it.
+`ASCReleasePhase` is a struct with static members and may gain values. `apiError` always reports an
+answer that was received; a bundle id no app matches, or a store state that blocks the operation (no
+editable version or app info), is `invalidConfiguration`. Errors the package does not define reach you
+as they are: `URLError`, file system errors, `CancellationError`, shell errors during an upload, and
+whatever your own closure threw.
 
 #### `IPAUploadService` (macOS only)
 
@@ -289,10 +329,10 @@ naming the variable rather than "unknown tool".
 |---|---|---|
 | `asc_ci_start_build` | `workflow_id`, `git_reference_id?`, `clean?` | starts a real Xcode Cloud build (consumes compute minutes) |
 | `asc_ci_rerun_build` | `build_run_id`, `clean?` | re-runs a build run, reusing its workflow **and git reference**, so the retry builds the same commit |
-| `asc_update_whats_new` | `bundle_id`, `locale`, `text` | sets the release notes for one locale on the latest version; fails once that version is in review |
-| `asc_update_version_localization` | `bundle_id`, `locale`, `description?`, `keywords?`, `promotional_text?` | updates description/keywords/promotional text for one locale on the latest version — only the fields passed are changed. `description`/`keywords` lock once the version is in review; `promotional_text` stays editable on a `READY_FOR_SALE` version |
-| `asc_update_app_info_localization` | `bundle_id`, `locale`, `name?`, `subtitle?` | updates the app name/subtitle for one locale at the app-info level — app-wide, not version-scoped, so it isn't blocked by review state |
-| `asc_submit_for_review` | `bundle_id`, `version_string?`, `automatic_release?`, `phased_release?` | **submits the app to App Review** — irreversible and public |
+| `asc_update_whats_new` | `bundle_id`, `locale`, `text` | sets the release notes for one locale on the editable version; fails when there is none, e.g. while it is `IN_REVIEW` |
+| `asc_update_version_localization` | `bundle_id`, `locale`, `description?`, `keywords?`, `promotional_text?` | updates description/keywords/promotional text for one locale on the editable version — only the fields passed are changed. `description`/`keywords` need an editable version; `promotional_text` alone goes to the live version when there is none |
+| `asc_update_app_info_localization` | `bundle_id`, `locale`, `name?`, `subtitle?` | updates the app name/subtitle for one locale at the app-info level — app-wide, not version-scoped; needs an editable app info, so it fails on an app with only a live one, or while in review |
+| `asc_submit_for_review` | `bundle_id`, `version_string?`, `automatic_release?`, `phased_release?` | **submits the app to App Review** — irreversible and public. Takes the version not yet submitted or handed back by review, creating one when every other is live or replaced; fails while one is in review |
 | `asc_create_analytics_report_request` | `app_id?` / `bundle_id?`, `access_type?` | creates the analytics report request that makes `asc_get_analytics_report` return anything |
 | `asc_respond_to_review` | `review_id`, `text` | **posts a public reply** to a customer review, replacing any earlier reply; Apple screens it first, so it starts `PENDING_PUBLISH` |
 | `asc_add_build_to_beta_group` | `beta_group_id`, `build_id` | makes a build available to a TestFlight group; external groups still need beta app review |
