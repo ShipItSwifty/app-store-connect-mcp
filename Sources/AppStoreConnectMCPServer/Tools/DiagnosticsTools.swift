@@ -278,7 +278,7 @@ enum DiagnosticsTools {
                 )
             }
         }
-        throw ASCError.apiError(statusCode: 404, body: "App '\(appID)' has no processed builds.")
+        throw ASCError.invalidConfiguration(reason: "App '\(appID)' has no processed builds.")
     }
 
     /// One page of `GET /v1/builds`, with the `preReleaseVersions` it was asked to include.

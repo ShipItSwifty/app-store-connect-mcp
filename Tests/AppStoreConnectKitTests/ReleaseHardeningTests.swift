@@ -56,6 +56,51 @@ struct ReleaseHardeningTests {
         try #require(await #expect(throws: ASCReleaseError.self) { try await operation() })
     }
 
+    /// Requires an ``ASCError/invalidConfiguration(reason:)``: App Store Connect answered, and what
+    /// it holds is what stands in the way.
+    private func expectConfigurationError(_ operation: () async throws -> Void) async throws {
+        let error = try #require(await #expect(throws: ASCError.self) { try await operation() })
+        guard case .invalidConfiguration = error else {
+            Issue.record("expected a configuration error, got \(error)")
+            return
+        }
+    }
+
+    @Test("An app this key cannot see, or without an app info, is a configuration error", arguments: [true, false])
+    func missingRecords(appExists: Bool) async throws {
+        let client = makeClient(responses: appExists ? [Self.app, Self.empty, Self.empty] : [Self.empty])
+        try await expectConfigurationError {
+            _ = try await AppStoreReleaseService(client: client)
+                .pullMetadata(bundleID: "com.example.app", directory: "/nonexistent")
+        }
+    }
+
+    private struct VersionLookupError: Error, Equatable {
+        let id: Int
+    }
+
+    @Test("An error from the version closure is rethrown unchanged", arguments: [true, false])
+    func closureErrorIsUnchanged(pushing: Bool) async throws {
+        let dir = try directory(["en-US/keywords.txt": "a"])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let methods = LockedBox<[String]>([])
+        let client = makeClientRecording(observedMethods: methods, responses: [Self.app, Self.empty])
+        let service = AppStoreReleaseService(client: client)
+
+        await #expect(throws: VersionLookupError(id: 7)) {
+            if pushing {
+                _ = try await service.pushMetadata(
+                    bundleID: "com.example.app", directory: dir.path,
+                    resolveVersionString: { throw VersionLookupError(id: 7) })
+            } else {
+                _ = try await service.submitForReview(
+                    bundleID: "com.example.app", automaticRelease: false, phasedRelease: false,
+                    resolveVersionString: { throw VersionLookupError(id: 7) })
+            }
+        }
+        #expect(methods.value == ["GET", "GET"])
+    }
+
     @Test("An unreadable metadata file fails before any request")
     func unreadableFile() async throws {
         let dir = try directory(["de-DE/name.txt": "Name", "en-US/name.txt": "Name"])
@@ -240,7 +285,7 @@ struct ReleaseHardeningTests {
     func whatsNewNeedsEditable() async throws {
         let client = makeClient(responses: [Self.app, Self.versions([("live", "READY_FOR_DISTRIBUTION")])])
 
-        await #expect(throws: ASCError.self) {
+        try await expectConfigurationError {
             try await AppStoreReleaseService(client: client)
                 .updateWhatsNew(bundleID: "com.example.app", locale: "en-US", whatsNew: "x")
         }
@@ -250,8 +295,8 @@ struct ReleaseHardeningTests {
     func appInfoNeedsEditable() async throws {
         let client = makeClient(responses: [Self.app, Self.infos([("live", "READY_FOR_DISTRIBUTION")])])
 
-        await #expect(throws: ASCError.self) {
-            try await AppStoreReleaseService(client: client)
+        try await expectConfigurationError {
+            _ = try await AppStoreReleaseService(client: client)
                 .updateAppInfoLocalization(bundleID: "com.example.app", locale: "en-US", name: "x")
         }
     }
@@ -302,7 +347,7 @@ struct ReleaseHardeningTests {
                     bundleID: "com.example.app", appStoreVersionID: "v", automaticRelease: false, phasedRelease: false)
         }
 
-        guard case ASCError.apiError(let code, _) = failed.underlying else {
+        guard case .apiError(let code, _) = failed.ascError else {
             Issue.record("unexpected underlying error \(failed.underlying)")
             return
         }

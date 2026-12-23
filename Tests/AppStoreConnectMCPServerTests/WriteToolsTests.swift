@@ -210,7 +210,7 @@ struct WriteToolsTests {
                 ]
             )
             Issue.record("expected a configuration error")
-        } catch let error as ASCReleaseError {
+        } catch let error as ASCError {
             #expect(error.localizedDescription.contains("version_string"))
         }
     }

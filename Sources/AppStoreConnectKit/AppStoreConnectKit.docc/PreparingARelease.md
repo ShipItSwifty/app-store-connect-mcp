@@ -38,8 +38,10 @@ is live or replaced. Promotional text on its own goes to the live version instea
 
 A push or submission that fails throws ``ASCReleaseError``. Earlier writes are not
 rolled back; ``ASCReleaseError/completed`` lists them, and
-``ASCReleaseError/underlying`` keeps the failure, so an authentication (401) or rate
-limit (429) response can still be told apart.
+``ASCReleaseError/ascError`` keeps the failure, so an authentication (401) or rate
+limit (429) response can still be told apart. An error thrown by the version closure is
+rethrown unchanged, and nothing has been changed by then. To handle these and every other
+error of the package in one place, catch ``AppStoreConnectError``.
 
 ### Submit and inspect review status
 

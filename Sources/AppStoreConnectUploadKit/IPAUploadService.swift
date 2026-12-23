@@ -137,9 +137,8 @@ public struct IPAUploadService: Sendable {
             query: ["filter[bundleId]": bundleID]
         )
         guard let app = apps.data.first else {
-            throw ASCError.apiError(
-                statusCode: 404,
-                body: "App with bundle ID '\(bundleID)' not found in App Store Connect"
+            throw ASCError.invalidConfiguration(
+                reason: "App with bundle ID '\(bundleID)' not found in App Store Connect"
             )
         }
 

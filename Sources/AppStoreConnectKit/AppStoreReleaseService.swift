@@ -58,7 +58,7 @@ public struct AppStoreReleaseService: Sendable {
     ///   - bundleID: The app's bundle identifier used to look up the ASC app.
     ///   - directory: Local directory path where locale subdirectories will be written.
     /// - Returns: A `MetadataSyncResult` summarising how many locales were processed.
-    /// - Throws: `ASCError.apiError` if the app or API calls fail.
+    /// - Throws: ``ASCError``, or a file system error when a file cannot be written.
     public func pullMetadata(
         bundleID: String,
         directory: String
@@ -143,9 +143,10 @@ public struct AppStoreReleaseService: Sendable {
     ///   - bundleID: The app's bundle identifier used to look up the ASC app.
     ///   - directory: Local directory containing locale subdirectories with metadata files.
     ///   - resolveVersionString: Called only when a new App Store version must be created;
-    ///     returns the marketing version string (e.g. `"1.4.0"`).
+    ///     returns the marketing version string (e.g. `"1.4.0"`). An error it throws reaches you
+    ///     unchanged, before anything was changed in App Store Connect.
     /// - Returns: A `MetadataSyncResult` summarising how many locales had something to push.
-    /// - Throws: ``ASCReleaseError``, or `CancellationError`.
+    /// - Throws: ``ASCReleaseError``, `CancellationError`, or what `resolveVersionString` threw.
     public func pushMetadata(
         bundleID: String,
         directory: String,
@@ -204,9 +205,10 @@ public struct AppStoreReleaseService: Sendable {
     ///   - bundleID: The app's bundle identifier used to look up the ASC app.
     ///   - automaticRelease: If `true`, the build is released automatically after approval.
     ///   - phasedRelease: If `true`, a phased-release schedule is created.
-    ///   - resolveVersionString: Called only when a new App Store version must be created.
+    ///   - resolveVersionString: Called only when a new App Store version must be created. An error
+    ///     it throws reaches you unchanged, before anything was changed in App Store Connect.
     /// - Returns: A `ReviewSubmissionResult` with the version and submission IDs.
-    /// - Throws: ``ASCReleaseError``, or `CancellationError`.
+    /// - Throws: ``ASCReleaseError``, `CancellationError`, or what `resolveVersionString` threw.
     ///   An app whose draft submission holds something other than this version fails in
     ///   ``ASCReleasePhase/checkDraftSubmission``, since submitting would send that too.
     public func submitForReview(
@@ -424,7 +426,7 @@ public struct AppStoreReleaseService: Sendable {
     ///   - locale: The locale to update, e.g. `en-US`.
     ///   - whatsNew: The release-notes text.
     /// - Returns: The App Store version that was updated.
-    /// - Throws: ``ASCError/apiError(statusCode:body:)`` when the app has no editable
+    /// - Throws: ``ASCError/invalidConfiguration(reason:)`` when the app has no editable
     ///   version (see ``pushMetadata(bundleID:directory:resolveVersionString:)`` for the states).
     @discardableResult
     public func updateWhatsNew(bundleID: String, locale: String, whatsNew: String) async throws -> String {
@@ -532,9 +534,8 @@ public struct AppStoreReleaseService: Sendable {
             if let info = infos.first(where: { $0.lifecycleState == state }) { return info.id }
         }
         let found = infos.map { $0.lifecycleState ?? "unknown" }.joined(separator: ", ")
-        throw ASCError.apiError(
-            statusCode: 404,
-            body: "App '\(appID)' has no editable app info (states found: \(found.isEmpty ? "none" : found))."
+        throw ASCError.invalidConfiguration(
+            reason: "App '\(appID)' has no editable app info (states found: \(found.isEmpty ? "none" : found))."
         )
     }
 
@@ -545,7 +546,7 @@ public struct AppStoreReleaseService: Sendable {
         }.first
         let unfinished = infos.first { !AppInfoStates.finished.contains($0.lifecycleState ?? "") }
         guard let info = editable ?? unfinished ?? infos.first else {
-            throw ASCError.apiError(statusCode: 404, body: "App info for app '\(appID)' not found in App Store Connect")
+            throw ASCError.invalidConfiguration(reason: "App '\(appID)' has no app info in App Store Connect.")
         }
         return info.id
     }
@@ -559,9 +560,8 @@ public struct AppStoreReleaseService: Sendable {
         let live = allowingLive ? versions.first(inOrderOf: VersionStates.live) : nil
         guard let version = versions.first(inOrderOf: VersionStates.editable) ?? live else {
             let found = versions.isEmpty ? "it has none" : versions.stateSummary
-            throw ASCError.apiError(
-                statusCode: 404,
-                body: "App '\(bundleID)' has no editable App Store version to update: \(found)."
+            throw ASCError.invalidConfiguration(
+                reason: "App '\(bundleID)' has no editable App Store version to update: \(found)."
             )
         }
         return version
@@ -590,7 +590,12 @@ public struct AppStoreReleaseService: Sendable {
             )
         }
 
-        let versionString = try await resolveVersionString()
+        let versionString: String
+        do {
+            versionString = try await resolveVersionString()
+        } catch {
+            throw CallerError(underlying: error)
+        }
         let created: ASCResponse<AppStoreVersionResource> = try await client.post(
             "/v1/appStoreVersions",
             body: AppStoreVersionCreateRequest(

@@ -160,7 +160,7 @@ enum ServerResources {
             let result: CallTool.Result
             do {
                 result = try await CITools.call(name: spec.tool, arguments: arguments, makeClient: makeClient)
-            } catch let error as ASCError {
+            } catch let error as any AppStoreConnectError {
                 throw MCPError.internalError("App Store Connect error: \(error.localizedDescription)")
             }
 
