@@ -49,8 +49,18 @@ the REST plumbing. On top of the generic `get` / `post` / `patch` it offers:
 
 #### `AppStoreReleaseService`
 
-Write operations against an app's App Store listing. All three resolve (or create)
-the latest `appStoreVersions` record for the bundle id first.
+Write operations against an app's App Store listing. They pick the iOS version and app info by
+state, not by position: `PREPARE_FOR_SUBMISSION`, `READY_FOR_REVIEW`, `DEVELOPER_REJECTED`,
+`REJECTED`, `METADATA_REJECTED` or `INVALID_BINARY` (a metadata push also accepts
+`WAITING_FOR_REVIEW`, `WAITING_FOR_EXPORT_COMPLIANCE` and `ACCEPTED` when none of those exists).
+Updates to a single field (release notes, description, name, …) use the same states.
+
+A metadata push reads every file first and fails, before any request, on an unreadable file or
+when there is nothing to push. A missing or empty file leaves its field untouched.
+
+A push or submission that fails throws `ASCReleaseError` (not `ASCError`), with the `phase`, what
+had already been `completed`, and the `underlying` error, for example
+`ASCError.apiError(statusCode: 429, …)`. Nothing is rolled back.
 
 ```swift
 let service = AppStoreReleaseService(client: client)
@@ -63,6 +73,7 @@ try await service.pushMetadata(bundleID: "com.example.app", directory: "./metada
     "1.4.0"  // called only if a new App Store version must be created
 }
 
+// To submit exactly what was pushed, pass `appStoreVersionID:` instead of the closure.
 // Set the release type, optionally add a phased release, and create a review submission.
 let result = try await service.submitForReview(
     bundleID: "com.example.app",

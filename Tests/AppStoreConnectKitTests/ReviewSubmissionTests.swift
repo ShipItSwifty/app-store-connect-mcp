@@ -7,7 +7,7 @@ import Testing
 struct ReviewSubmissionTests {
     private static let lookups: [MockHTTPResponse] = [
         .json(["data": [["id": "app-1", "attributes": ["bundleId": "com.example.app"]]]]),
-        .json(["data": [["id": "ver-1", "attributes": ["versionString": "1.0.0"]]]]),
+        .json(["data": [["id": "ver-1", "attributes": ["versionString": "1.0.0", "appVersionState": "PREPARE_FOR_SUBMISSION"]]]]),
         .json(["data": [["id": "sub-1", "attributes": ["state": "READY_FOR_REVIEW"]]]]),
     ]
 
@@ -36,7 +36,7 @@ struct ReviewSubmissionTests {
             observedMethods: methods,
             responses: Self.lookups + [
                 Self.items(versionID: "ver-1"),
-                .json(["data": ["id": "ver-1", "attributes": ["versionString": "1.0.0"]]]),
+                .json(["data": ["id": "ver-1", "attributes": ["versionString": "1.0.0", "appVersionState": "PREPARE_FOR_SUBMISSION"]]]),
                 .json(["data": ["id": "sub-1"]]),
             ])
 
@@ -52,7 +52,7 @@ struct ReviewSubmissionTests {
         let client = makeClientRecording(
             observedMethods: methods, responses: Self.lookups + [Self.items(versionID: "ver-other")])
 
-        await #expect(throws: ASCError.self) { try await submit(client) }
+        await #expect(throws: ASCReleaseError.self) { try await submit(client) }
 
         #expect(methods.value.allSatisfy { $0 == "GET" })
     }

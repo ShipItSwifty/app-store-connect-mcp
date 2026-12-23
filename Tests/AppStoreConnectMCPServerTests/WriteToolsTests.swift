@@ -124,7 +124,9 @@ struct WriteToolsTests {
             ["bundle_id": .string("com.example.app"), "locale": .string("en-US"), "text": .string("Bug fixes.")],
             [
                 jsonCanned(["data": [["id": "app-1", "attributes": ["bundleId": "com.example.app"]]]], pathContains: "/v1/apps?"),
-                jsonCanned(["data": [["id": "v1", "attributes": ["versionString": "1.4.0"]]]], pathContains: "appStoreVersions"),
+                jsonCanned(
+                    ["data": [["id": "v1", "attributes": ["versionString": "1.4.0", "appVersionState": "PREPARE_FOR_SUBMISSION"]]]],
+                    pathContains: "appStoreVersions"),
                 jsonCanned(["data": [["id": "loc-1", "attributes": ["locale": "en-US"]]]], pathContains: "appStoreVersionLocalizations?"),
                 jsonCanned(["data": ["id": "loc-1"]], pathContains: "appStoreVersionLocalizations/loc-1"),
             ]
@@ -146,7 +148,9 @@ struct WriteToolsTests {
             ],
             [
                 jsonCanned(["data": [["id": "app-1", "attributes": ["bundleId": "com.example.app"]]]], pathContains: "/v1/apps?"),
-                jsonCanned(["data": [["id": "v1", "attributes": ["versionString": "1.4.0"]]]], pathContains: "appStoreVersions"),
+                jsonCanned(
+                    ["data": [["id": "v1", "attributes": ["versionString": "1.4.0", "appVersionState": "PREPARE_FOR_SUBMISSION"]]]],
+                    pathContains: "appStoreVersions"),
                 jsonCanned(["data": [["id": "loc-1", "attributes": ["locale": "en-US"]]]], pathContains: "appStoreVersionLocalizations?"),
                 jsonCanned(["data": ["id": "loc-1"]], pathContains: "appStoreVersionLocalizations/loc-1"),
             ]
@@ -181,7 +185,7 @@ struct WriteToolsTests {
             ["bundle_id": .string("com.example.app"), "locale": .string("en-US"), "subtitle": .string("New Subtitle")],
             [
                 jsonCanned(["data": [["id": "app-1", "attributes": ["bundleId": "com.example.app"]]]], pathContains: "/v1/apps?"),
-                jsonCanned(["data": [["id": "info-1"]]], pathContains: "appInfos"),
+                jsonCanned(["data": [["id": "info-1", "attributes": ["state": "PREPARE_FOR_SUBMISSION"]]]], pathContains: "appInfos"),
                 jsonCanned(["data": [["id": "ail-1", "attributes": ["locale": "en-US"]]]], pathContains: "appInfoLocalizations?"),
                 jsonCanned(["data": ["id": "ail-1"]], pathContains: "appInfoLocalizations/ail-1"),
             ]
@@ -206,7 +210,7 @@ struct WriteToolsTests {
                 ]
             )
             Issue.record("expected a configuration error")
-        } catch let error as ASCError {
+        } catch let error as ASCReleaseError {
             #expect(error.localizedDescription.contains("version_string"))
         }
     }

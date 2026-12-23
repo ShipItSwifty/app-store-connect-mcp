@@ -190,7 +190,7 @@ struct AppStoreConnectMCP {
             return try await CITools.call(name: params.name, arguments: params.arguments ?? [:], makeClient: makeClient)
         } catch is CancellationError {
             throw CancellationError()
-        } catch let error as ASCError {
+        } catch let error where error is ASCError || error is ASCReleaseError {
             try Task.checkCancellation()
             return .init(content: [.text("App Store Connect error: \(error.localizedDescription)")], isError: true)
         } catch {

@@ -28,19 +28,33 @@ let pushed = try await service.pushMetadata(
 print(pushed.appStoreVersionID as Any)
 ```
 
-The version closure runs only when a new App Store version record is needed.
-Apple restricts which version-localization fields can change once a version is
-in review. A failed write may leave earlier writes applied; inspect the current
-metadata before retrying a sequence.
+Every file is read before the first request; an unreadable one, or a directory with
+nothing to push, fails there. A missing or empty file leaves its field untouched.
+The push targets the version in `PREPARE_FOR_SUBMISSION`, `READY_FOR_REVIEW`, `DEVELOPER_REJECTED`, `REJECTED`,
+`METADATA_REJECTED` or `INVALID_BINARY`, else one in `WAITING_FOR_REVIEW`,
+`WAITING_FOR_EXPORT_COMPLIANCE` or `ACCEPTED`. The version closure runs only when a
+new App Store version record is needed: there is no such version and every other one
+is live or replaced. Promotional text on its own goes to the live version instead.
+
+A push or submission that fails throws ``ASCReleaseError``. Earlier writes are not
+rolled back; ``ASCReleaseError/completed`` lists them, and
+``ASCReleaseError/underlying`` keeps the failure, so an authentication (401) or rate
+limit (429) response can still be told apart.
 
 ### Submit and inspect review status
 
+Submit the version you just pushed by passing its id, here
+`pushed.appStoreVersionID`. That version is read first and has to be in one of the
+first six states above. Without a preceding push, use
+``AppStoreReleaseService/submitForReview(bundleID:automaticRelease:phasedRelease:resolveVersionString:)``.
+
 ```swift
+guard let versionID = pushed.appStoreVersionID else { return }
 let submitted = try await service.submitForReview(
     bundleID: "com.example.app",
+    appStoreVersionID: versionID,
     automaticRelease: true,
-    phasedRelease: false,
-    resolveVersionString: { "1.4.0" }
+    phasedRelease: false
 )
 print(submitted.reviewSubmissionID)
 let status = try await AppStoreSubmissionService(client: client).status(bundleID: "com.example.app")

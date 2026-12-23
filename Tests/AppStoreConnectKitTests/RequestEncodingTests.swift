@@ -18,7 +18,8 @@ struct RequestEncodingTests {
             observedBodies: bodies,
             responses: [
                 .json(["data": [["id": "app-1", "attributes": ["bundleId": "com.example.app"]]]]),  // app lookup
-                .json(["data": [["id": "ver-1", "attributes": ["versionString": "1.0.0"]]]]),  // version lookup
+                // version lookup
+                .json(["data": [["id": "ver-1", "attributes": ["versionString": "1.0.0", "appVersionState": "PREPARE_FOR_SUBMISSION"]]]]),
                 .json(["data": [[String: String]]()]),  // draft submissions, none
                 .json(["data": ["id": "ver-1", "attributes": ["versionString": "1.0.0"]]]),  // PATCH releaseType
                 .json(["data": ["id": "sub-1"]]),  // POST reviewSubmissions
@@ -72,8 +73,8 @@ struct RequestEncodingTests {
             observedBodies: bodies,
             responses: [
                 .json(["data": [["id": "app-1", "attributes": ["bundleId": "com.example.app"]]]]),  // app lookup
-                .json(["data": [["id": "ver-1", "attributes": ["versionString": "1.0.0"]]]]),  // version lookup
-                .json(["data": [["id": "info-1"]]]),  // appInfos
+                // version lookup
+                .json(["data": [["id": "ver-1", "attributes": ["versionString": "1.0.0", "appVersionState": "PREPARE_FOR_SUBMISSION"]]]]),
                 .json(["data": []]),  // existing version localizations → none
                 .json(["data": ["id": "loc-1"]]),  // POST appStoreVersionLocalizations
             ]
