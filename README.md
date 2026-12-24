@@ -23,7 +23,7 @@ Three products:
 **Requires Swift 6.3+** (macOS 26+ / Linux).
 
 ```swift
-.package(url: "https://github.com/ShipItSwifty/app-store-connect-mcp.git", .upToNextMinor(from: "0.6.0")),
+.package(url: "https://github.com/ShipItSwifty/app-store-connect-mcp.git", .upToNextMinor(from: "0.7.0")),
 ```
 
 ```swift
@@ -92,11 +92,12 @@ try await service.pushMetadata(bundleID: "com.example.app", directory: "./metada
 }
 
 // To submit exactly what was pushed, pass `appStoreVersionID:` instead of the closure.
-// Set the release type, optionally add a phased release, and submit the version for review.
+// Attach the build, set the release type, optionally add a phased release, and submit the version for review.
 let result = try await service.submitForReview(
     bundleID: "com.example.app",
     automaticRelease: true,
     phasedRelease: false,
+    build: .attach(buildID: buildID),  // or .alreadyAttached
     resolveVersionString: { "1.4.0" }
 )
 ```
@@ -136,8 +137,13 @@ whatever your own closure threw.
 `altool` reads the signing key from a fixed location, so **this service writes your
 `.p8` to `~/.appstoreconnect/private_keys/AuthKey_<KEY_ID>.p8`** (0700 dir, 0600 file)
 for the duration of the upload and removes it afterwards — unless a key was already
-there, in which case it is left untouched. After `altool` exits, the service extracts
-`CFBundleVersion` from the IPA and polls `/v1/builds` until the new build appears.
+there, in which case it is left untouched. The app lookup and the read of the IPA's version and
+build number come first, so a problem with either uploads nothing. After `altool` exits, the service
+polls `/v1/builds` until the build from this upload appears.
+
+If it does not appear, or the lookup fails, the error is `ASCUploadedBuildError`: **the build is
+uploaded, so do not upload it again**. Its `ascError` is what stopped the lookup, so catch this type
+before a handler that retries on a rate limit.
 
 #### Transient retries
 
@@ -332,7 +338,7 @@ naming the variable rather than "unknown tool".
 | `asc_update_whats_new` | `bundle_id`, `locale`, `text` | sets the release notes for one locale on the editable version; fails when there is none, e.g. while it is `IN_REVIEW` |
 | `asc_update_version_localization` | `bundle_id`, `locale`, `description?`, `keywords?`, `promotional_text?` | updates description/keywords/promotional text for one locale on the editable version — only the fields passed are changed. `description`/`keywords` need an editable version; `promotional_text` alone goes to the live version when there is none |
 | `asc_update_app_info_localization` | `bundle_id`, `locale`, `name?`, `subtitle?` | updates the app name/subtitle for one locale at the app-info level — app-wide, not version-scoped; needs an editable app info, so it fails on an app with only a live one, or while in review |
-| `asc_submit_for_review` | `bundle_id`, `version_string?`, `automatic_release?`, `phased_release?` | **submits the app to App Review** — irreversible and public. Takes the version not yet submitted or handed back by review, creating one when every other is live or replaced; fails while one is in review |
+| `asc_submit_for_review` | `bundle_id`, `build_id` or `use_attached_build`, `version_string?`, `automatic_release?`, `phased_release?` | **submits the app to App Review** — irreversible and public. Exactly one of `build_id` (attach that processed build) and `use_attached_build: true` (submit the one already attached) is required. `phased_release` does not release by itself: without `automatic_release` someone releases the approved version by hand. Takes the version not yet submitted or handed back by review, creating one when every other is live or replaced; fails while one is in review |
 | `asc_create_analytics_report_request` | `app_id?` / `bundle_id?`, `access_type?` | creates the analytics report request that makes `asc_get_analytics_report` return anything |
 | `asc_respond_to_review` | `review_id`, `text` | **posts a public reply** to a customer review, replacing any earlier reply; Apple screens it first, so it starts `PENDING_PUBLISH` |
 | `asc_add_build_to_beta_group` | `beta_group_id`, `build_id` | makes a build available to a TestFlight group; external groups still need beta app review |

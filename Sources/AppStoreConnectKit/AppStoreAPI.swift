@@ -17,7 +17,7 @@ extension AppStoreConnectClient {
     /// app id, and an agent starts with nothing but a name or a bundle id.
     ///
     /// - Parameters:
-    ///   - bundleID: Exact `filter[bundleId]` match. Pass `nil` for all apps.
+    ///   - bundleID: The exact bundle id. Pass `nil` for all apps.
     ///   - name: Exact `filter[name]` match.
     ///   - limit: Maximum apps to return across all pages.
     public func apps(
@@ -28,7 +28,12 @@ extension AppStoreConnectClient {
         var query: [String: String] = [:]
         if let bundleID { query["filter[bundleId]"] = bundleID }
         if let name { query["filter[name]"] = name }
-        return try await getAll("/v1/apps", query: query, limit: limit)
+        guard let bundleID else { return try await getAll("/v1/apps", query: query, limit: limit) }
+
+        // Apple does not document `filter[bundleId]` as an exact match, and callers go on to write to
+        // the app they get, so everything it returns is compared here.
+        let matches: ASCListResponse<ASCApp> = try await getAll("/v1/apps", query: query, limit: .max)
+        return ASCListResponse(data: Array(matches.data.filter { $0.attributes?.bundleId == bundleID }.prefix(limit)))
     }
 
     /// Fetches a single app by App Store Connect id.

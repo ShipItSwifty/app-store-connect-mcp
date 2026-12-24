@@ -32,6 +32,7 @@ struct RequestEncodingTests {
             bundleID: "com.example.app",
             automaticRelease: false,
             phasedRelease: false,
+            build: .alreadyAttached,
             resolveVersionString: { "1.0.0" }
         )
 

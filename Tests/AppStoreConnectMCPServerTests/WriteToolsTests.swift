@@ -203,9 +203,10 @@ struct WriteToolsTests {
         do {
             _ = try await callWrite(
                 "asc_submit_for_review",
-                ["bundle_id": .string("com.example.app")],
+                ["bundle_id": .string("com.example.app"), "use_attached_build": .bool(true)],
                 [
-                    jsonCanned(["data": [["id": "app-1"]]], pathContains: "/v1/apps?"),
+                    jsonCanned(
+                        ["data": [["id": "app-1", "attributes": ["bundleId": "com.example.app"]]]], pathContains: "/v1/apps?"),
                     jsonCanned(["data": []], pathContains: "appStoreVersions"),
                 ]
             )
@@ -213,6 +214,46 @@ struct WriteToolsTests {
         } catch let error as ASCError {
             #expect(error.localizedDescription.contains("version_string"))
         }
+    }
+
+    @Test("asc_submit_for_review sends nothing until it is told which build to submit")
+    func submitNeedsBuildChoice() async throws {
+        let choices: [[String: Value]] = [
+            [:], ["use_attached_build": .bool(false)], ["build_id": .string("")],
+            ["build_id": .string("b-1"), "use_attached_build": .bool(true)],
+        ]
+        for choice in choices {
+            do {
+                _ = try await callWrite(
+                    "asc_submit_for_review", choice.merging(["bundle_id": .string("com.example.app")]) { $1 }, [])
+                Issue.record("expected \(choice) to be refused")
+            } catch let error as ASCError {
+                #expect(error.localizedDescription.contains("build_id"))
+                #expect(error.localizedDescription.contains("use_attached_build"))
+            }
+            #expect(MCPMockURLProtocol.observedRequests().isEmpty)
+        }
+    }
+
+    @Test("asc_submit_for_review attaches 'build_id', and leaves an attached build alone", arguments: [true, false])
+    func submitBuildChoice(attaches: Bool) async throws {
+        let choice: [String: Value] = attaches ? ["build_id": .string("b-1")] : ["use_attached_build": .bool(true)]
+        _ = try await callWrite(
+            "asc_submit_for_review", choice.merging(["bundle_id": .string("com.example.app")]) { $1 },
+            [
+                jsonCanned(["data": [String: String]()], pathContains: "/relationships/build"),
+                jsonCanned(["data": [["id": "app-1", "attributes": ["bundleId": "com.example.app"]]]], pathContains: "/v1/apps?"),
+                jsonCanned(
+                    ["data": [["id": "v-1", "attributes": ["appVersionState": "PREPARE_FOR_SUBMISSION"]]]],
+                    pathContains: "/v1/apps/app-1/appStoreVersions"),
+                jsonCanned(["data": ["id": "v-1"]], pathContains: "/v1/appStoreVersions/v-1"),
+                jsonCanned(["data": [String]()], pathContains: "/v1/reviewSubmissions?"),
+                jsonCanned(["data": ["id": "s-1"]]), jsonCanned(["data": ["id": "i-1"]]), jsonCanned(["data": ["id": "s-1"]]),
+            ])
+
+        let urls = MCPMockURLProtocol.observedRequests().map(\.url)
+        #expect(urls.contains { $0.hasSuffix("/v1/appStoreVersions/v-1/relationships/build") } == attaches)
+        #expect(urls.last?.hasSuffix("/v1/reviewSubmissions/s-1") == true)
     }
 
     @Test("asc_create_analytics_report_request defaults to an ongoing subscription")

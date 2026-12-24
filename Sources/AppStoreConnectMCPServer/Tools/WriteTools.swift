@@ -183,25 +183,31 @@ enum WriteTools {
         ToolSpec(
             name: "asc_submit_for_review",
             description: """
-                Submit the app's editable App Store version to App Review: sets the release \
-                type, optionally creates a phased release, and creates the review submission. \
+                Submit the app's editable App Store version to App Review: attaches the build, \
+                sets the release type, optionally creates a phased release, and creates the \
+                review submission. Name the build with 'build_id', or pass 'use_attached_build' \
+                to submit the one the version already has; exactly one of the two is required. \
                 'version_string' is used only if a new version record has to be created. \
                 THIS SUBMITS THE APP TO APPLE FOR REVIEW — an irreversible, public action. \
                 Check asc_submission_status first, and confirm with the user before calling.
                 """,
             arguments: [
                 .string("bundle_id", "The app's bundle identifier.", required: true),
+                .string("build_id", "Id of the build to attach and submit, from asc_list_builds; processingState must be VALID."),
+                .boolean("use_attached_build", "Submit the build already attached to the version, whichever it is."),
                 .string("version_string", "Version to create if no editable version exists, e.g. 1.4.0."),
-                .boolean("automatic_release", "Release automatically once approved."),
-                .boolean("phased_release", "Roll the release out over Apple's 7-day schedule."),
+                .boolean("automatic_release", "Release automatically once approved. Otherwise someone releases it by hand."),
+                .boolean("phased_release", "Roll the release out over Apple's 7-day schedule, starting when it is released."),
             ],
             isReadOnly: false
         ) { args, makeClient in
+            let build = try submittedBuild(args)
             let service = AppStoreReleaseService(client: try makeClient())
             let result = try await service.submitForReview(
                 bundleID: args.require("bundle_id"),
                 automaticRelease: args.bool("automatic_release"),
                 phasedRelease: args.bool("phased_release"),
+                build: build,
                 resolveVersionString: {
                     guard let version = try args.string("version_string") else {
                         throw ASCError.invalidConfiguration(
@@ -318,6 +324,22 @@ enum WriteTools {
 
     /// Write tools keyed by name, so the dispatcher can tell "disabled" from "unknown".
     static let specsByName: [String: ToolSpec] = Dictionary(uniqueKeysWithValues: specs.map { ($0.name, $0) })
+
+    /// The build `asc_submit_for_review` was told to submit. Leaving it out is an error rather than
+    /// "whatever is attached": that can be an earlier upload nobody meant to send.
+    private static func submittedBuild(_ args: ToolArguments) throws -> AppStoreReleaseService.BuildSelection {
+        switch (try args.string("build_id"), try args.bool("use_attached_build")) {
+        case (let buildID?, false): return .attach(buildID: buildID)
+        case (nil, true): return .alreadyAttached
+        case (nil, false), (.some, true):
+            throw ASCError.invalidConfiguration(
+                reason: """
+                    Pass either 'build_id' with the build to attach and submit (asc_list_builds lists them), or \
+                    'use_attached_build': true to submit the build the version already has.
+                    """
+            )
+        }
+    }
 
     // MARK: - Payloads
 

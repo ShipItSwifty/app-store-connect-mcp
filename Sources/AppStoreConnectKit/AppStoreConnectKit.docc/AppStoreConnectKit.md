@@ -111,6 +111,7 @@ the collection is exhausted or `limit` resources have been collected. A non-nil
 - ``AppStoreReleaseService``
 - ``AppStoreSubmissionService``
 - ``ASCReleaseError``
+- ``ASCUploadedBuildError``
 - ``ASCReleasePhase``
 
 ### In-app purchases and subscriptions

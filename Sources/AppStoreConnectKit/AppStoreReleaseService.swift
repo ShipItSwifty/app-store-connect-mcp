@@ -45,6 +45,15 @@ public struct AppStoreReleaseService: Sendable {
         }
     }
 
+    /// Which build a version is submitted with.
+    public enum BuildSelection: Sendable, Hashable {
+        /// Attach this build to the version first, replacing any other. It must have finished
+        /// processing. The id is that of a `builds` resource, for example an upload's build id.
+        case attach(buildID: String)
+        /// Submit the build that is attached to the version already, whichever it is.
+        case alreadyAttached
+    }
+
     /// Downloads App Store metadata localizations to the local filesystem.
     ///
     /// Reads the editable version and app info when there is one, else the one in review, else the
@@ -196,17 +205,18 @@ public struct AppStoreReleaseService: Sendable {
     /// `REJECTED`, `METADATA_REJECTED` or `INVALID_BINARY`. A new one is created when there is none
     /// and every other version is live or replaced.
     ///
-    /// Sets the release type (`AFTER_APPROVAL` or `MANUAL`), optionally creates a phased
-    /// release schedule, then submits in the three steps App Store Connect asks for: a review
+    /// Attaches the chosen build, sets the release type (`AFTER_APPROVAL` or `MANUAL`), optionally
+    /// creates a phased release schedule, then submits in the three steps App Store Connect asks for: a review
     /// submission for the app, the version as an item of it, and the submission itself. A draft
     /// submission left by an earlier attempt is finished rather than duplicated.
     ///
     /// - Parameters:
     ///   - bundleID: The app's bundle identifier used to look up the ASC app.
-    ///   - automaticRelease: If `true`, the build is released automatically after approval.
-    ///   - phasedRelease: If `true`, a phased-release schedule is created.
-    ///   - buildID: The build to attach to the version before submitting it. It must have finished
-    ///     processing. With `nil`, whatever build the version already has is submitted.
+    ///   - automaticRelease: If `true`, the version is released automatically after approval. If
+    ///     `false`, someone releases it by hand, also when `phasedRelease` is `true`.
+    ///   - phasedRelease: If `true`, a phased-release schedule is created. It starts when the version
+    ///     is released.
+    ///   - build: The build to submit.
     ///   - resolveVersionString: Called only when a new App Store version must be created. An error
     ///     it throws reaches you unchanged, before anything was changed in App Store Connect.
     /// - Returns: A `ReviewSubmissionResult` with the version and submission IDs.
@@ -217,7 +227,7 @@ public struct AppStoreReleaseService: Sendable {
         bundleID: String,
         automaticRelease: Bool,
         phasedRelease: Bool,
-        buildID: String? = nil,
+        build: BuildSelection,
         resolveVersionString: @Sendable () async throws -> String
     ) async throws -> ReviewSubmissionResult {
         try await reportingProgress(startingAt: .lookUpApp) { progress in
@@ -233,7 +243,7 @@ public struct AppStoreReleaseService: Sendable {
             return try await submit(
                 appID: app.id,
                 versionID: versionID,
-                buildID: buildID,
+                build: build,
                 automaticRelease: automaticRelease,
                 phasedRelease: phasedRelease,
                 progress: &progress
@@ -247,20 +257,24 @@ public struct AppStoreReleaseService: Sendable {
     /// version that was synced. The version is read first and must be an iOS version of this app in
     /// `PREPARE_FOR_SUBMISSION`, `READY_FOR_REVIEW`, `DEVELOPER_REJECTED`, `REJECTED`,
     /// `METADATA_REJECTED` or `INVALID_BINARY`; nothing is changed otherwise. Then behaves as
-    /// ``submitForReview(bundleID:automaticRelease:phasedRelease:buildID:resolveVersionString:)``.
+    /// ``submitForReview(bundleID:automaticRelease:phasedRelease:build:resolveVersionString:)``.
     ///
     /// - Parameters:
     ///   - bundleID: The app's bundle identifier used to look up the ASC app.
     ///   - appStoreVersionID: The `appStoreVersions` id to submit.
-    ///   - automaticRelease: If `true`, the build is released automatically after approval.
-    ///   - phasedRelease: If `true`, a phased-release schedule is created.
+    ///   - automaticRelease: If `true`, the version is released automatically after approval. If
+    ///     `false`, someone releases it by hand, also when `phasedRelease` is `true`.
+    ///   - phasedRelease: If `true`, a phased-release schedule is created. It starts when the version
+    ///     is released.
+    ///   - build: The build to submit.
     /// - Returns: A `ReviewSubmissionResult` with the version and submission IDs.
     /// - Throws: ``ASCReleaseError``, or `CancellationError`.
     public func submitForReview(
         bundleID: String,
         appStoreVersionID: String,
         automaticRelease: Bool,
-        phasedRelease: Bool
+        phasedRelease: Bool,
+        build: BuildSelection
     ) async throws -> ReviewSubmissionResult {
         try await reportingProgress(startingAt: .lookUpApp) { progress in
             let app = try await client.app(bundleID: bundleID)
@@ -269,11 +283,46 @@ public struct AppStoreReleaseService: Sendable {
             return try await submit(
                 appID: app.id,
                 versionID: appStoreVersionID,
+                build: build,
                 automaticRelease: automaticRelease,
                 phasedRelease: phasedRelease,
                 progress: &progress
             )
         }
+    }
+
+    /// Submits the app's editable App Store version with whatever build is attached to it.
+    @available(*, deprecated, message: "Pass build: .attach(buildID:) or build: .alreadyAttached")
+    public func submitForReview(
+        bundleID: String,
+        automaticRelease: Bool,
+        phasedRelease: Bool,
+        resolveVersionString: @Sendable () async throws -> String
+    ) async throws -> ReviewSubmissionResult {
+        try await submitForReview(
+            bundleID: bundleID,
+            automaticRelease: automaticRelease,
+            phasedRelease: phasedRelease,
+            build: .alreadyAttached,
+            resolveVersionString: resolveVersionString
+        )
+    }
+
+    /// Submits a known App Store version with whatever build is attached to it.
+    @available(*, deprecated, message: "Pass build: .attach(buildID:) or build: .alreadyAttached")
+    public func submitForReview(
+        bundleID: String,
+        appStoreVersionID: String,
+        automaticRelease: Bool,
+        phasedRelease: Bool
+    ) async throws -> ReviewSubmissionResult {
+        try await submitForReview(
+            bundleID: bundleID,
+            appStoreVersionID: appStoreVersionID,
+            automaticRelease: automaticRelease,
+            phasedRelease: phasedRelease,
+            build: .alreadyAttached
+        )
     }
 
     private func requireSubmittableVersion(id: String, appID: String) async throws {
@@ -302,7 +351,7 @@ public struct AppStoreReleaseService: Sendable {
     private func submit(
         appID: String,
         versionID: String,
-        buildID: String? = nil,
+        build: BuildSelection,
         automaticRelease: Bool,
         phasedRelease: Bool,
         progress: inout ReleaseProgress
@@ -310,7 +359,7 @@ public struct AppStoreReleaseService: Sendable {
         progress.phase = .checkDraftSubmission
         let draft = try await draftSubmission(appID: appID, versionID: versionID)
 
-        if let buildID {
+        if case .attach(let buildID) = build {
             progress.phase = .attachBuild
             let _: NoContentResponse = try await client.patch(
                 "/v1/appStoreVersions/\(versionID)/relationships/build",
@@ -320,7 +369,7 @@ public struct AppStoreReleaseService: Sendable {
         }
 
         progress.phase = .setReleaseType
-        let releaseType = automaticRelease || phasedRelease ? "AFTER_APPROVAL" : "MANUAL"
+        let releaseType = automaticRelease ? "AFTER_APPROVAL" : "MANUAL"
         let _: ASCResponse<AppStoreVersionResource> = try await client.patch(
             "/v1/appStoreVersions/\(versionID)",
             body: AppStoreVersionUpdateRequest(

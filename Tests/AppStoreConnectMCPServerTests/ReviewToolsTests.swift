@@ -41,7 +41,8 @@ struct ReviewToolsTests {
             "asc_phased_release_status",
             ["bundle_id": .string("com.example.app")],
             [
-                jsonCanned(["data": [["id": "app-1"]]], pathContains: "/v1/apps?"),
+                jsonCanned(
+                    ["data": [["id": "app-1", "attributes": ["bundleId": "com.example.app"]]]], pathContains: "/v1/apps?"),
                 jsonCanned(["data": [["id": "v1", "attributes": ["versionString": "1.4.0"]]]], pathContains: "appStoreVersions"),
                 jsonCanned(
                     ["data": ["id": "pr1", "attributes": ["phasedReleaseState": "ACTIVE", "currentDayNumber": 5]]],

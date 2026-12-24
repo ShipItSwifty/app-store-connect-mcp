@@ -77,7 +77,8 @@ extension ASCReleasePhase: CustomStringConvertible {
 /// ```swift
 /// do {
 ///     _ = try await service.submitForReview(
-///         bundleID: "com.example.app", appStoreVersionID: id, automaticRelease: true, phasedRelease: false)
+///         bundleID: "com.example.app", appStoreVersionID: id, automaticRelease: true, phasedRelease: false,
+///         build: .attach(buildID: buildID))
 /// } catch let error as ASCReleaseError {
 ///     if case .apiError(429, _) = error.ascError { /* wait, then retry */ }
 /// }

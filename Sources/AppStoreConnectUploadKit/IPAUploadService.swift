@@ -58,6 +58,11 @@ public struct IPAUploadService: Sendable {
 
     /// Uploads an IPA file for the given bundle identifier.
     ///
+    /// With `resolveBuildID`, the app is looked up and the IPA's version and build number are read
+    /// first, so nothing is uploaded when either fails. Once `altool` has succeeded, a failure is an
+    /// `ASCUploadedBuildError`: the build is uploaded and must not be uploaded again. Cancelling
+    /// while waiting for the build still throws a cancellation error, and leaves the build uploaded.
+    ///
     /// - Parameters:
     ///   - ipaURL: Local path to the IPA file.
     ///   - bundleID: App bundle identifier used to resolve the ASC app.
@@ -65,6 +70,8 @@ public struct IPAUploadService: Sendable {
     ///   - shell: Shell context used to run `unzip`, `plutil`, and `xcrun altool`.
     ///   - resolveBuildID: Whether to resolve the uploaded build id from ASC after `altool` succeeds.
     /// - Returns: The uploaded build metadata.
+    /// - Throws: `ASCUploadedBuildError` when the upload succeeded and the build could not be found
+    ///   afterwards. Any other error, cancellation aside, was thrown before the upload completed.
     public func uploadIPA(
         at ipaURL: URL,
         bundleID: String,
@@ -84,6 +91,9 @@ public struct IPAUploadService: Sendable {
         let keyData = credentials.privateKeyData
 
         logger.info("Uploading IPA '\(ipaURL.lastPathComponent)' for bundle ID '\(bundleID)'")
+
+        // Everything that can fail without the upload is done before it.
+        let target = resolveBuildID ? try await uploadTarget(ipaURL: ipaURL, bundleID: bundleID, shell: shell) : nil
 
         // altool looks for the p8 key at ~/.appstoreconnect/private_keys/AuthKey_<KEY_ID>.p8.
         // Stage it there if it isn't already present. The key grants full ASC API
@@ -127,38 +137,16 @@ public struct IPAUploadService: Sendable {
             )
         }
 
-        if !resolveBuildID {
+        guard let target else {
             logger.info("altool upload completed; skipping App Store Connect build lookup")
             return Result(fileName: ipaURL.lastPathComponent)
         }
 
-        logger.info("altool upload completed, locating build in App Store Connect")
-
-        let apps: ASCListResponse<ASCApp> = try await client.get(
-            "/v1/apps",
-            query: ["filter[bundleId]": bundleID]
-        )
-        guard let app = apps.data.first else {
-            throw ASCError.invalidConfiguration(
-                reason: "App with bundle ID '\(bundleID)' not found in App Store Connect"
-            )
-        }
-
-        let buildVersion = try await extractInfoValue("CFBundleVersion", from: ipaURL, shell: shell)
-        let marketingVersion = try await extractInfoValue("CFBundleShortVersionString", from: ipaURL, shell: shell)
-        logger.info("Looking for build \(marketingVersion) (\(buildVersion)) in App Store Connect (app: \(app.id))")
-
-        let buildID = try await pollForBuild(
-            appID: app.id,
-            buildVersion: buildVersion,
-            marketingVersion: marketingVersion,
-            uploadedAfter: uploadStarted.addingTimeInterval(-Self.clockTolerance),
-            maxAttempts: pollMaxAttempts,
-            delaySeconds: pollDelaySeconds
-        )
+        logger.info("altool upload completed, looking for build \(target.label) (app: \(target.appID))")
+        let buildID = try await pollForBuild(target, uploadedAfter: uploadStarted.addingTimeInterval(-Self.clockTolerance))
 
         logger.info("Completed IPA upload for build '\(buildID)'")
-        return Result(appID: app.id, buildID: buildID, fileName: ipaURL.lastPathComponent)
+        return Result(appID: target.appID, buildID: buildID, fileName: ipaURL.lastPathComponent)
     }
 
     // MARK: - Private Helpers
@@ -166,13 +154,33 @@ public struct IPAUploadService: Sendable {
     /// How far App Store Connect's clock may trail this machine's when judging whether a build is from this upload.
     private static let clockTolerance: TimeInterval = 300
 
-    /// Extracts a string from an IPA's embedded `Info.plist` by piping
+    /// The build an upload produces.
+    private struct UploadTarget: Sendable {
+        let appID: String
+        let version: String
+        let buildNumber: String
+
+        var label: String { "\(version) (\(buildNumber))" }
+    }
+
+    private func uploadTarget(ipaURL: URL, bundleID: String, shell: ShellContext) async throws -> UploadTarget {
+        UploadTarget(
+            appID: try await client.appID(bundleID: bundleID),
+            version: try await extractInfoValue("CFBundleShortVersionString", from: ipaURL, shell: shell),
+            buildNumber: try await extractInfoValue("CFBundleVersion", from: ipaURL, shell: shell)
+        )
+    }
+
+    /// Extracts a string from the `Info.plist` of an IPA's main bundle by piping
     /// `unzip -p` into `plutil` through SwiftyShell without shell parsing.
+    ///
+    /// `unzip`'s `*` also matches `/`, so the first pattern alone would include the plists of nested
+    /// watch apps and App Clips. The excluded pattern is every `Info.plist` further down.
     private func extractInfoValue(_ key: String, from ipaURL: URL, shell: ShellContext) async throws -> String {
         logger.debug("Extracting \(key) from IPA")
         do {
             let output = try await Command("unzip")
-                .args(["-p", ipaURL.path, "Payload/*.app/Info.plist"])
+                .args(["-p", ipaURL.path, "Payload/*.app/Info.plist", "-x", "Payload/*/*/Info.plist"])
                 .pipe(
                     to: Command("plutil")
                         .args(["-extract", key, "raw", "-o", "-", "-"])
@@ -199,49 +207,108 @@ public struct IPAUploadService: Sendable {
     ///
     /// A build number can repeat across versions, and the new build takes a while to be listed, so
     /// a match needs the version, the build number, the platform and an upload time from this run.
-    private func pollForBuild(
-        appID: String,
-        buildVersion: String,
-        marketingVersion: String,
-        uploadedAfter: Date,
-        maxAttempts: Int,
-        delaySeconds: UInt64
-    ) async throws -> String {
-        let label = "\(marketingVersion) (\(buildVersion))"
+    /// The numbers are compared here rather than by the query's filters, because App Store Connect
+    /// can list a build under another spelling of them (see ``VersionNumber``).
+    private func pollForBuild(_ target: UploadTarget, uploadedAfter: Date) async throws -> String {
+        let maxAttempts = max(1, pollMaxAttempts)
+        var lastFailure: (any Error)?
         for attempt in 1...maxAttempts {
-            logger.debug("Checking for build \(label) (attempt \(attempt)/\(maxAttempts))")
-
-            let builds: ASCListResponse<ASCBuild> = try await client.get(
-                "/v1/builds",
-                query: [
-                    "filter[app]": appID,
-                    "filter[version]": buildVersion,
-                    "filter[preReleaseVersion.version]": marketingVersion,
-                    "filter[preReleaseVersion.platform]": "IOS",
-                    "sort": "-uploadedDate",
-                    "limit": "1",
-                ]
-            )
-
-            if let build = builds.data.first, let uploaded = Self.date(build.attributes?.uploadedDate),
-                uploaded >= uploadedAfter
-            {
-                logger.info("Found build '\(build.id)' for \(label)")
-                return build.id
+            logger.debug("Checking for build \(target.label) (attempt \(attempt)/\(maxAttempts))")
+            do {
+                let builds: UploadedBuilds = try await client.get(
+                    "/v1/builds",
+                    query: [
+                        "filter[app]": target.appID,
+                        "filter[preReleaseVersion.platform]": "IOS",
+                        "include": "preReleaseVersion",
+                        "sort": "-uploadedDate",
+                        "limit": "200",
+                    ]
+                )
+                lastFailure = nil
+                if let id = builds.id(version: target.version, buildNumber: target.buildNumber, uploadedAfter: uploadedAfter) {
+                    logger.info("Found build '\(id)' for \(target.label)")
+                    return id
+                }
+            } catch let error as CancellationError {
+                logger.warning("Cancelled after build \(target.label) was uploaded")
+                throw error
+            } catch let error as URLError where error.code == .cancelled {
+                logger.warning("Cancelled after build \(target.label) was uploaded")
+                throw error
+            } catch {
+                logger.error("Looking for uploaded build \(target.label) failed: \(error.localizedDescription)")
+                lastFailure = error
+                if !Self.isTransient(error) { break }
             }
 
             if attempt < maxAttempts {
-                logger.debug("Build not yet visible in ASC, waiting \(delaySeconds)s…")
-                try await Task.sleep(nanoseconds: delaySeconds * 1_000_000_000)
+                logger.debug("Build not yet visible in ASC, waiting \(pollDelaySeconds)s…")
+                try await Task.sleep(nanoseconds: pollDelaySeconds * 1_000_000_000)
             }
         }
 
-        throw ASCError.uploadFailed(
-            asset: label,
-            reason:
-                "The uploaded build \(label) did not appear in App Store Connect after \(maxAttempts) attempts "
-                + "(\(maxAttempts * Int(delaySeconds))s). altool accepted the upload, so check App Store Connect before uploading again."
+        throw ASCUploadedBuildError(
+            appID: target.appID,
+            version: target.version,
+            buildNumber: target.buildNumber,
+            underlying: lastFailure
         )
+    }
+
+    /// Whether a later poll can succeed where this one failed.
+    private static func isTransient(_ error: any Error) -> Bool {
+        switch error {
+        case is URLError: true
+        case ASCError.apiError(let status, _): status == 429 || (500...599).contains(status)
+        default: false
+        }
+    }
+}
+
+/// A page of builds with the version each belongs to.
+private struct UploadedBuilds: Codable, Sendable {
+    let data: [Build]
+    let included: [Version]?
+
+    struct Build: Codable, Sendable {
+        let id: String
+        let attributes: ASCBuild.Attributes?
+        let relationships: Relationships?
+    }
+
+    struct Relationships: Codable, Sendable {
+        let preReleaseVersion: ToOne?
+    }
+
+    struct ToOne: Codable, Sendable {
+        let data: Identifier?
+    }
+
+    struct Identifier: Codable, Sendable {
+        let id: String
+    }
+
+    struct Version: Codable, Sendable {
+        let id: String
+        let attributes: Attributes?
+
+        struct Attributes: Codable, Sendable {
+            let version: String?
+        }
+    }
+
+    /// The build with these numbers uploaded since `uploadedAfter`.
+    func id(version: String, buildNumber: String, uploadedAfter: Date) -> String? {
+        data.first { build in
+            guard let uploaded = Self.date(build.attributes?.uploadedDate), uploaded >= uploadedAfter,
+                let listedNumber = build.attributes?.version,
+                let versionID = build.relationships?.preReleaseVersion?.data?.id,
+                let listedVersion = included?.first(where: { $0.id == versionID })?.attributes?.version
+            else { return false }
+            return VersionNumber(listedNumber) == VersionNumber(buildNumber)
+                && VersionNumber(listedVersion) == VersionNumber(version)
+        }?.id
     }
 
     private static func date(_ text: String?) -> Date? {

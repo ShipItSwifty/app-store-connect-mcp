@@ -44,6 +44,13 @@ extension ASCReleaseError: AppStoreConnectError {
     }
 }
 
+extension ASCUploadedBuildError: AppStoreConnectError {
+    /// The ``ASCError`` that ``underlying`` is or wraps: what stopped the lookup, not the upload.
+    public var ascError: ASCError? {
+        (underlying as? any AppStoreConnectError)?.ascError
+    }
+}
+
 extension JWTGeneratorError: AppStoreConnectError {
     /// ``ASCError/jwtGenerationFailed(underlying:)`` carrying this error.
     public var ascError: ASCError? { .jwtGenerationFailed(underlying: self) }

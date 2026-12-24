@@ -121,6 +121,16 @@ ShipItSwifty and other consumers must keep working when a release adds a case or
   sales report would read as a short one.
 - **Apple `.p8` keys don't parse through swift-asn1 1.x.** `JWTGenerator` falls back
   to scanning the DER for the private scalar; don't "simplify" that away.
+- **`unzip`'s `*` matches `/`.** `Payload/*.app/Info.plist` also selects nested watch apps and App
+  Clips, whose plists then run together; `IPAUploadService` excludes `Payload/*/*/Info.plist`.
+  `IPAUploadFlowTests` reads real archives through the real tools: keep archive tests unmocked.
+- **App Store Connect lists a build under its own spelling of the version**: no leading zeros, and
+  `X.Y` or `X.Y.0`, whichever was uploaded first. Compare with `VersionNumber`, not with
+  `filter[version]` or string equality.
+- **Nothing that can fail belongs after `altool` succeeds** unless it throws
+  `ASCUploadedBuildError`. A plain failure there makes a caller upload the same build twice.
+- **`filter[bundleId]` is not documented as exact.** Resolve an app with `appID(bundleID:)` or
+  `apps(bundleID:)`, which compare the result; never take the first app of a raw response.
 - **Every request goes through `session.cancellationSafeData(for:)`.** On Linux, cancelling
   `data(for:)` blocks on the work queue under the task's status lock and deadlocks a request
   cancelled as it completes; an `onCancel` never calls `task.cancel()` directly. A caller's
