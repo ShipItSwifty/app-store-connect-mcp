@@ -112,6 +112,8 @@ public struct IPAUploadService: Sendable {
             }
         }
 
+        // Anything App Store Connect received before this moment is an earlier upload.
+        let uploadStarted = Date()
         logger.info("Running xcrun altool --upload-app")
         do {
             _ = try await Altool(context: shell)
@@ -142,12 +144,15 @@ public struct IPAUploadService: Sendable {
             )
         }
 
-        let buildVersion = try await extractBuildVersion(from: ipaURL, shell: shell)
-        logger.info("Looking for build version '\(buildVersion)' in App Store Connect (app: \(app.id))")
+        let buildVersion = try await extractInfoValue("CFBundleVersion", from: ipaURL, shell: shell)
+        let marketingVersion = try await extractInfoValue("CFBundleShortVersionString", from: ipaURL, shell: shell)
+        logger.info("Looking for build \(marketingVersion) (\(buildVersion)) in App Store Connect (app: \(app.id))")
 
         let buildID = try await pollForBuild(
             appID: app.id,
             buildVersion: buildVersion,
+            marketingVersion: marketingVersion,
+            uploadedAfter: uploadStarted.addingTimeInterval(-Self.clockTolerance),
             maxAttempts: pollMaxAttempts,
             delaySeconds: pollDelaySeconds
         )
@@ -158,59 +163,70 @@ public struct IPAUploadService: Sendable {
 
     // MARK: - Private Helpers
 
-    /// Extracts `CFBundleVersion` from an IPA's embedded `Info.plist` by piping
+    /// How far App Store Connect's clock may trail this machine's when judging whether a build is from this upload.
+    private static let clockTolerance: TimeInterval = 300
+
+    /// Extracts a string from an IPA's embedded `Info.plist` by piping
     /// `unzip -p` into `plutil` through SwiftyShell without shell parsing.
-    private func extractBuildVersion(from ipaURL: URL, shell: ShellContext) async throws -> String {
-        logger.debug("Extracting CFBundleVersion from IPA")
+    private func extractInfoValue(_ key: String, from ipaURL: URL, shell: ShellContext) async throws -> String {
+        logger.debug("Extracting \(key) from IPA")
         do {
             let output = try await Command("unzip")
                 .args(["-p", ipaURL.path, "Payload/*.app/Info.plist"])
                 .pipe(
                     to: Command("plutil")
-                        .args(["-extract", "CFBundleVersion", "raw", "-o", "-", "-"])
+                        .args(["-extract", key, "raw", "-o", "-", "-"])
                 )
                 .run(in: shell)
-            let version = output.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !version.isEmpty else {
+            let value = output.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty else {
                 throw ASCError.uploadFailed(
                     asset: ipaURL.lastPathComponent,
-                    reason: "CFBundleVersion is empty in IPA Info.plist"
+                    reason: "\(key) is empty in IPA Info.plist"
                 )
             }
-            logger.debug("Extracted CFBundleVersion from IPA")
-            return version
+            return value
         } catch ShellError.exitFailure(_, let shellOutput) {
-            logger.error("Failed to extract CFBundleVersion from IPA")
+            logger.error("Failed to extract \(key) from IPA")
             throw ASCError.uploadFailed(
                 asset: ipaURL.lastPathComponent,
-                reason:
-                    "Could not extract CFBundleVersion from IPA (exit \(shellOutput.exitCode)): \(shellOutput.stderr)"
+                reason: "Could not extract \(key) from IPA (exit \(shellOutput.exitCode)): \(shellOutput.stderr)"
             )
         }
     }
 
-    /// Polls the ASC API until the uploaded build appears, then returns its id.
+    /// Polls the ASC API until the build from this upload appears, then returns its id.
+    ///
+    /// A build number can repeat across versions, and the new build takes a while to be listed, so
+    /// a match needs the version, the build number, the platform and an upload time from this run.
     private func pollForBuild(
         appID: String,
         buildVersion: String,
+        marketingVersion: String,
+        uploadedAfter: Date,
         maxAttempts: Int,
         delaySeconds: UInt64
     ) async throws -> String {
+        let label = "\(marketingVersion) (\(buildVersion))"
         for attempt in 1...maxAttempts {
-            logger.debug("Checking for build version '\(buildVersion)' (attempt \(attempt)/\(maxAttempts))")
+            logger.debug("Checking for build \(label) (attempt \(attempt)/\(maxAttempts))")
 
             let builds: ASCListResponse<ASCBuild> = try await client.get(
                 "/v1/builds",
                 query: [
                     "filter[app]": appID,
                     "filter[version]": buildVersion,
+                    "filter[preReleaseVersion.version]": marketingVersion,
+                    "filter[preReleaseVersion.platform]": "IOS",
                     "sort": "-uploadedDate",
                     "limit": "1",
                 ]
             )
 
-            if let build = builds.data.first {
-                logger.info("Found build '\(build.id)' for version '\(buildVersion)'")
+            if let build = builds.data.first, let uploaded = Self.date(build.attributes?.uploadedDate),
+                uploaded >= uploadedAfter
+            {
+                logger.info("Found build '\(build.id)' for \(label)")
                 return build.id
             }
 
@@ -221,10 +237,19 @@ public struct IPAUploadService: Sendable {
         }
 
         throw ASCError.uploadFailed(
-            asset: buildVersion,
+            asset: label,
             reason:
-                "Build version '\(buildVersion)' not found in App Store Connect after \(maxAttempts) attempts (\(maxAttempts * Int(delaySeconds))s)"
+                "The uploaded build \(label) did not appear in App Store Connect after \(maxAttempts) attempts "
+                + "(\(maxAttempts * Int(delaySeconds))s). altool accepted the upload, so check App Store Connect before uploading again."
         )
+    }
+
+    private static func date(_ text: String?) -> Date? {
+        guard let text else { return nil }
+        let formatter = ISO8601DateFormatter()
+        if let date = formatter.date(from: text) { return date }
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.date(from: text)
     }
 }
 

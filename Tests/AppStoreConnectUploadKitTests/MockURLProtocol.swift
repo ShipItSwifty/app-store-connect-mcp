@@ -14,9 +14,25 @@ final class UploadMockURLProtocol: URLProtocol {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var queue: [Canned] = []
 
+    nonisolated(unsafe) private static var urls: [URL] = []
+
+    /// The URLs requested since the responses were last set.
+    static var requestedURLs: [URL] {
+        lock.lock()
+        defer { lock.unlock() }
+        return urls
+    }
+
+    private static func record(_ url: URL?) {
+        lock.lock()
+        defer { lock.unlock() }
+        if let url { urls.append(url) }
+    }
+
     static func setResponses(_ responses: [Canned]) {
         lock.lock()
         defer { lock.unlock() }
+        urls = []
         queue = responses
     }
 
@@ -31,6 +47,7 @@ final class UploadMockURLProtocol: URLProtocol {
     override func stopLoading() {}
 
     override func startLoading() {
+        Self.record(request.url)
         let canned = Self.next()
         let response = HTTPURLResponse(
             url: request.url!,

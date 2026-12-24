@@ -32,6 +32,8 @@ public struct ASCReleasePhase: RawRepresentable, Hashable, Codable, Sendable {
     public static let uploadVersionLocalization = ASCReleasePhase(rawValue: "upload_version_localization")
     /// `"check_draft_submission"`: check the draft review submission.
     public static let checkDraftSubmission = ASCReleasePhase(rawValue: "check_draft_submission")
+    /// `"attach_build"`: attach the uploaded build to the version.
+    public static let attachBuild = ASCReleasePhase(rawValue: "attach_build")
     /// `"set_release_type"`: set the release type.
     public static let setReleaseType = ASCReleasePhase(rawValue: "set_release_type")
     /// `"create_phased_release"`: create the phased release.
@@ -55,6 +57,7 @@ extension ASCReleasePhase: CustomStringConvertible {
         case .uploadAppInfoLocalization: return "upload the name and subtitle"
         case .uploadVersionLocalization: return "upload the version localization"
         case .checkDraftSubmission: return "check the draft review submission"
+        case .attachBuild: return "attach the build"
         case .setReleaseType: return "set the release type"
         case .createPhasedRelease: return "create the phased release"
         case .createSubmission: return "create the review submission"

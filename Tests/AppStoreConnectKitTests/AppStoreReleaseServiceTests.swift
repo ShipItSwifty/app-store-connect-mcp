@@ -140,6 +140,36 @@ struct AppStoreReleaseServiceTests {
         #expect(!observedPaths.value.contains("/v1/appStoreVersionPhasedReleases"))
     }
 
+    @Test("submitForReview attaches the given build to the version before submitting")
+    func submitAttachesBuild() async throws {
+        let observedPaths = LockedBox<[String]>([])
+        let client = makeClientRecording(
+            observedPaths: observedPaths,
+            responses: [
+                appResponse(),
+                .json(["data": [["id": "ver-9", "attributes": ["versionString": "3.0.0", "appVersionState": "PREPARE_FOR_SUBMISSION"]]]]),
+                .json(["data": [[String: String]]()]),
+                .json([String: String]()),
+                .json(["data": ["id": "ver-9"]]),
+                .json(["data": ["id": "sub-42"]]),
+                .json(["data": ["id": "item-1"]]),
+                .json(["data": ["id": "sub-42"]]),
+            ])
+
+        _ = try await AppStoreReleaseService(client: client).submitForReview(
+            bundleID: "com.example.app",
+            automaticRelease: false,
+            phasedRelease: false,
+            buildID: "build-7",
+            resolveVersionString: { "3.0.0" }
+        )
+
+        let paths = observedPaths.value
+        let attach = try #require(paths.firstIndex(of: "/v1/appStoreVersions/ver-9/relationships/build"))
+        let submit = try #require(paths.lastIndex(of: "/v1/reviewSubmissions/sub-42"))
+        #expect(attach < submit)
+    }
+
     @Test("submitForReview with phased release also creates a phased-release schedule")
     func submitPhased() async throws {
         let observedPaths = LockedBox<[String]>([])

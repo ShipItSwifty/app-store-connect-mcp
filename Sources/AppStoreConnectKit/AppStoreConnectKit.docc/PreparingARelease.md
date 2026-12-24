@@ -48,7 +48,7 @@ error of the package in one place, catch ``AppStoreConnectError``.
 Submit the version you just pushed by passing its id, here
 `pushed.appStoreVersionID`. That version is read first and has to be in one of the
 first six states above. Without a preceding push, use
-``AppStoreReleaseService/submitForReview(bundleID:automaticRelease:phasedRelease:resolveVersionString:)``.
+``AppStoreReleaseService/submitForReview(bundleID:automaticRelease:phasedRelease:buildID:resolveVersionString:)``.
 
 ```swift
 guard let versionID = pushed.appStoreVersionID else { return }
