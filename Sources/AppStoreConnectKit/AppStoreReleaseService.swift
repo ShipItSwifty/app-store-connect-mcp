@@ -247,7 +247,7 @@ public struct AppStoreReleaseService: Sendable {
     /// version that was synced. The version is read first and must be an iOS version of this app in
     /// `PREPARE_FOR_SUBMISSION`, `READY_FOR_REVIEW`, `DEVELOPER_REJECTED`, `REJECTED`,
     /// `METADATA_REJECTED` or `INVALID_BINARY`; nothing is changed otherwise. Then behaves as
-    /// ``submitForReview(bundleID:automaticRelease:phasedRelease:resolveVersionString:)``.
+    /// ``submitForReview(bundleID:automaticRelease:phasedRelease:buildID:resolveVersionString:)``.
     ///
     /// - Parameters:
     ///   - bundleID: The app's bundle identifier used to look up the ASC app.
