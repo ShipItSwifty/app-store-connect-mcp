@@ -172,7 +172,8 @@ are enabled: in the plugin, with its **Enable write tools** option; a hand-confi
 server uses `ASC_ENABLE_WRITES=1`. If a user asks for one and it's disabled, tell them
 to turn that option on — don't route around it with other tools. Always confirm with the
 user before calling `asc_submit_for_review` (public and irreversible) or starting a
-build (spends compute minutes).
+build (spends compute minutes). A submission needs either `build_id` or
+`use_attached_build`; ask which build is meant rather than assuming the attached one.
 
 The engagement writes sit behind the same flag: `asc_respond_to_review`,
 `asc_add_build_to_beta_group`, and `asc_invite_beta_tester`. Confirm before

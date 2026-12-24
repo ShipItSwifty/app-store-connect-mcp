@@ -5,7 +5,7 @@
 **Requires Swift 6.3+** (macOS 26+ / Linux).
 
 ```swift
-.package(url: "https://github.com/ShipItSwifty/app-store-connect-mcp.git", .upToNextMinor(from: "0.6.0")),
+.package(url: "https://github.com/ShipItSwifty/app-store-connect-mcp.git", .upToNextMinor(from: "0.7.0")),
 ```
 
 ```swift
@@ -74,11 +74,12 @@ try await service.pushMetadata(bundleID: "com.example.app", directory: "./metada
 }
 
 // To submit exactly what was pushed, pass `appStoreVersionID:` instead of the closure.
-// Set the release type, optionally add a phased release, and create a review submission.
+// Attach the build, set the release type, optionally add a phased release, and create a review submission.
 let result = try await service.submitForReview(
     bundleID: "com.example.app",
     automaticRelease: true,
     phasedRelease: false,
+    build: .attach(buildID: buildID),  // or .alreadyAttached
     resolveVersionString: { "1.4.0" }
 )
 ```
@@ -118,8 +119,13 @@ whatever your own closure threw.
 `altool` reads the signing key from a fixed location, so **this service writes your
 `.p8` to `~/.appstoreconnect/private_keys/AuthKey_<KEY_ID>.p8`** (0700 dir, 0600 file)
 for the duration of the upload and removes it afterwards — unless a key was already
-there, in which case it is left untouched. After `altool` exits, the service extracts
-`CFBundleVersion` from the IPA and polls `/v1/builds` until the new build appears.
+there, in which case it is left untouched. The app lookup and the read of the IPA's version and
+build number come first, so a problem with either uploads nothing. After `altool` exits, the service
+polls `/v1/builds` until the build from this upload appears.
+
+If it does not appear, or the lookup fails, the error is `ASCUploadedBuildError`: **the build is
+uploaded, so do not upload it again**. Its `ascError` is what stopped the lookup, so catch this type
+before a handler that retries on a rate limit.
 
 #### Transient retries
 

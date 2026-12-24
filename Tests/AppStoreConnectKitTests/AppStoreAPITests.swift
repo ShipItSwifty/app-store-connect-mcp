@@ -40,7 +40,8 @@ struct AppStoreAPITests {
 
         let sent = query(of: observed.value[0])
         #expect(sent["filter[bundleId]"] == "com.example.app")
-        #expect(sent["limit"] == "5")
+        // The limit applies to the exact matches, so the page itself is not cut to it.
+        #expect(sent["limit"] == "200")
     }
 
     @Test("appStoreVersions() reads the state from whichever field the tenant populates")
@@ -295,5 +296,27 @@ struct AppStoreAPITests {
         }
         #expect(try await client.appID(bundleID: "com.example.late") == "6740000002")
         #expect(observed.value.count == 2)
+    }
+
+    /// A response that lists a longer bundle id ahead of the one asked for.
+    private static let looseMatches = MockHTTPResponse.json([
+        "data": [
+            ["id": "dev", "attributes": ["bundleId": "com.example.app.dev"]],
+            ["id": "release", "attributes": ["bundleId": "com.example.app"]],
+        ]
+    ])
+
+    @Test("appID(bundleID:) takes the app with exactly that bundle id, not the first one returned")
+    func appIDIsExact() async throws {
+        #expect(try await makeClient(responses: [Self.looseMatches]).appID(bundleID: "com.example.app") == "release")
+        await #expect(throws: ASCError.self) {
+            try await makeClient(responses: [Self.looseMatches]).appID(bundleID: "com.example")
+        }
+    }
+
+    @Test("apps(bundleID:) lists only the exact match")
+    func appsBundleIDIsExact() async throws {
+        let apps = try await makeClient(responses: [Self.looseMatches]).apps(bundleID: "com.example.app", limit: 1)
+        #expect(apps.data.map(\.id) == ["release"])
     }
 }

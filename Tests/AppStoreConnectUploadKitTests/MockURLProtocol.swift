@@ -29,11 +29,32 @@ final class UploadMockURLProtocol: URLProtocol {
         if let url { urls.append(url) }
     }
 
+    /// Answers a request from its URL, or fails it with a transport error.
+    typealias Handler = @Sendable (URL) throws -> Canned
+
+    nonisolated(unsafe) private static var handler: Handler?
+
     static func setResponses(_ responses: [Canned]) {
         lock.lock()
         defer { lock.unlock() }
         urls = []
         queue = responses
+        handler = nil
+    }
+
+    static func setHandler(_ newHandler: @escaping Handler) {
+        lock.lock()
+        defer { lock.unlock() }
+        urls = []
+        queue = []
+        handler = newHandler
+    }
+
+    private static func answer(_ url: URL) throws -> Canned {
+        lock.lock()
+        let current = handler
+        lock.unlock()
+        return try current?(url) ?? next()
     }
 
     private static func next() -> Canned {
@@ -48,7 +69,13 @@ final class UploadMockURLProtocol: URLProtocol {
 
     override func startLoading() {
         Self.record(request.url)
-        let canned = Self.next()
+        let canned: Canned
+        do {
+            canned = try Self.answer(request.url!)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+            return
+        }
         let response = HTTPURLResponse(
             url: request.url!,
             statusCode: canned.statusCode,
@@ -63,6 +90,16 @@ final class UploadMockURLProtocol: URLProtocol {
 
 func makeMockUploadClient(_ responses: [UploadMockURLProtocol.Canned]) -> AppStoreConnectClient {
     UploadMockURLProtocol.setResponses(responses)
+    return makeUploadClient()
+}
+
+/// A client whose every request is answered by `handler`.
+func makeAnsweringUploadClient(_ handler: @escaping UploadMockURLProtocol.Handler) -> AppStoreConnectClient {
+    UploadMockURLProtocol.setHandler(handler)
+    return makeUploadClient()
+}
+
+private func makeUploadClient() -> AppStoreConnectClient {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [UploadMockURLProtocol.self]
     let session = URLSession(configuration: configuration)
@@ -71,7 +108,9 @@ func makeMockUploadClient(_ responses: [UploadMockURLProtocol.Canned]) -> AppSto
         issuerID: "ISSUER",
         privateKeyData: Data("placeholder".utf8),
         session: session,
-        tokenProvider: { "test-token" }
+        tokenProvider: { "test-token" },
+        // A retry would add real backoff sleeps.
+        retryPolicy: .disabled
     )
 }
 

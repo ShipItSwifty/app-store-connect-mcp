@@ -12,6 +12,7 @@ struct AppStoreConnectErrorTests {
     private static let conforming: [any AppStoreConnectError] = [
         ASCError.apiError(statusCode: 500, body: "x"),
         ASCReleaseError(phase: .submit, completed: [], underlying: URLError(.timedOut)),
+        ASCUploadedBuildError(appID: "app-1", version: "2.1", buildNumber: "42"),
         JWTGeneratorError.missingPEMHeader,
         Gzip.GzipError.truncated,
         ZipArchive.ZipError.truncated,
@@ -94,5 +95,22 @@ struct AppStoreConnectErrorTests {
         #expect(ASCReleasePhase.readMetadata.description == "read the local metadata")
         #expect(ASCReleasePhase(rawValue: "future_step").description == "future step")
         #expect(String(decoding: try JSONEncoder().encode([ASCReleasePhase.submit]), as: UTF8.self) == #"["submit"]"#)
+    }
+
+    @Test("An unconfirmed upload says not to upload again, and keeps what stopped the lookup")
+    func uploadedBuild() {
+        let pending = ASCUploadedBuildError(appID: "app-1", version: "2.1", buildNumber: "42")
+        #expect(pending.ascError == nil)
+        #expect(pending.localizedDescription.contains("Build 2.1 (42) is uploaded"))
+        #expect(pending.localizedDescription.contains("Do not upload it again"))
+
+        let refused = ASCUploadedBuildError(
+            appID: "app-1", version: "2.1", buildNumber: "42",
+            underlying: ASCError.apiError(statusCode: 401, body: "expired token"))
+        guard case .apiError(401, _) = refused.ascError else {
+            Issue.record("lost the cause of \(refused)")
+            return
+        }
+        #expect(refused.localizedDescription.contains("expired token"))
     }
 }

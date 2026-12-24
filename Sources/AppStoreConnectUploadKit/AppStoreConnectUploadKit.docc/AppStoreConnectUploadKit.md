@@ -6,8 +6,8 @@ Upload signed IPA files to App Store Connect on macOS and resolve their build ID
 
 Add `.product(name: "AppStoreConnectUploadKit", package: "app-store-connect-mcp")`
 alongside the core library in your target. This library requires macOS 26 or later,
-Swift 6.3 or later, and an Xcode installation providing `xcrun altool` and
-`PlistBuddy`. Supply an exported, signed IPA and API credentials permitted to upload
+Swift 6.3 or later, and an Xcode installation providing `xcrun altool`. It also
+runs the system's `unzip` and `plutil`. Supply an exported, signed IPA and API credentials permitted to upload
 the app's builds.
 
 ```swift
@@ -42,14 +42,17 @@ The shell's `HOME` environment value determines the staging home when supplied.
 
 ### Build visibility
 
-After upload, the service reads `CFBundleVersion` from the IPA and polls for the
-build in App Store Connect. Defaults are ten attempts with fifteen seconds
+Before the upload, the service looks up the app and reads the version and build
+number of the IPA's main bundle, so a failure there uploads nothing. Afterwards it
+polls for that build in App Store Connect, treating numbers that differ only by
+leading zeros or a trailing `.0` as equal. A dropped connection, a rate limit or a
+server error uses up an attempt without ending the wait. Defaults are ten attempts with fifteen seconds
 between attempts. Configure these through ``IPAUploadService/init(client:pollMaxAttempts:pollDelaySeconds:)``.
 A returned build ID indicates API visibility, not completed processing or
 TestFlight availability.
 
-An upload may have succeeded even if later build lookup times out. Check App
-Store Connect before uploading again. Pass `resolveBuildID: false` when you only
+A failure after the upload throws `ASCUploadedBuildError` from `AppStoreConnectKit`. The
+build is in App Store Connect: look for it there and do not upload it again. Pass `resolveBuildID: false` when you only
 need the upload step; the returned app and build IDs are then nil.
 
 ## Topics

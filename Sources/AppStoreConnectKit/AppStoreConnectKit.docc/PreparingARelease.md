@@ -48,7 +48,7 @@ error of the package in one place, catch ``AppStoreConnectError``.
 Submit the version you just pushed by passing its id, here
 `pushed.appStoreVersionID`. That version is read first and has to be in one of the
 first six states above. Without a preceding push, use
-``AppStoreReleaseService/submitForReview(bundleID:automaticRelease:phasedRelease:buildID:resolveVersionString:)``.
+``AppStoreReleaseService/submitForReview(bundleID:automaticRelease:phasedRelease:build:resolveVersionString:)``.
 
 ```swift
 guard let versionID = pushed.appStoreVersionID else { return }
@@ -56,14 +56,20 @@ let submitted = try await service.submitForReview(
     bundleID: "com.example.app",
     appStoreVersionID: versionID,
     automaticRelease: true,
-    phasedRelease: false
+    phasedRelease: false,
+    build: .attach(buildID: buildID)
 )
 print(submitted.reviewSubmissionID)
 let status = try await AppStoreSubmissionService(client: client).status(bundleID: "com.example.app")
 print(status)
 ```
 
+Name the build to submit. ``AppStoreReleaseService/BuildSelection/attach(buildID:)`` attaches a
+processed build first, and ``AppStoreReleaseService/BuildSelection/alreadyAttached`` submits the one
+the version has, which can be an earlier upload. A phased release is independent of the release type:
+without `automaticRelease` it starts once someone releases the approved version by hand.
+
 Submission changes review state and release settings. Ensure the version has the
-intended build and required metadata before calling it. Use
+required metadata before calling it. Use
 ``AppStoreSubmissionService`` to inspect version and submission outcomes after
 the call.

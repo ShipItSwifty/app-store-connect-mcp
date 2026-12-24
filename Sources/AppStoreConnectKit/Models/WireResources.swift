@@ -91,14 +91,10 @@ extension AppStoreConnectClient {
     /// after the first skips the `/v1/apps` round-trip. A miss is not cached.
     ///
     /// - Throws: ``ASCError/invalidConfiguration(reason:)`` when no app
-    ///   in the team matches `bundleID`.
+    ///   in the team has exactly this bundle id.
     func app(bundleID: String) async throws -> ASCApp {
         if let cached = appsByBundleID[bundleID] { return cached }
-        let apps: ASCListResponse<ASCApp> = try await get(
-            "/v1/apps",
-            query: ["filter[bundleId]": bundleID]
-        )
-        guard let app = apps.data.first else {
+        guard let app = try await apps(bundleID: bundleID).data.first else {
             throw ASCError.invalidConfiguration(
                 reason: "No app with bundle ID '\(bundleID)' is visible to this API key."
             )

@@ -95,6 +95,7 @@ struct ReleaseHardeningTests {
             } else {
                 _ = try await service.submitForReview(
                     bundleID: "com.example.app", automaticRelease: false, phasedRelease: false,
+                    build: .alreadyAttached,
                     resolveVersionString: { throw VersionLookupError(id: 7) })
             }
         }
@@ -238,7 +239,8 @@ struct ReleaseHardeningTests {
             responses: [Self.app, Self.version("READY_FOR_REVIEW"), Self.empty, Self.ok, Self.ok, Self.ok, Self.ok])
 
         let result = try await AppStoreReleaseService(client: client).submitForReview(
-            bundleID: "com.example.app", appStoreVersionID: "synced", automaticRelease: false, phasedRelease: false)
+            bundleID: "com.example.app", appStoreVersionID: "synced", automaticRelease: false, phasedRelease: false, build: .alreadyAttached
+        )
 
         #expect(result.appStoreVersionID == "synced")
         #expect(!urls.value.contains { $0.contains("/appStoreVersions?") })
@@ -253,7 +255,7 @@ struct ReleaseHardeningTests {
 
         let failed = try await failure {
             _ = try await AppStoreReleaseService(client: client).submitForReview(
-                bundleID: "com.example.app", appStoreVersionID: "v", automaticRelease: false, phasedRelease: false)
+                bundleID: "com.example.app", appStoreVersionID: "v", automaticRelease: false, phasedRelease: false, build: .alreadyAttached)
         }
 
         #expect(failed.phase == .submit)
@@ -276,6 +278,7 @@ struct ReleaseHardeningTests {
 
         let result = try await AppStoreReleaseService(client: client).submitForReview(
             bundleID: "com.example.app", automaticRelease: false, phasedRelease: false,
+            build: .alreadyAttached,
             resolveVersionString: { "2.0.0" })
 
         #expect(result.appStoreVersionID == "new")
@@ -332,7 +335,7 @@ struct ReleaseHardeningTests {
 
         let failed = try await failure {
             _ = try await AppStoreReleaseService(client: client).submitForReview(
-                bundleID: "com.example.app", appStoreVersionID: "v", automaticRelease: false, phasedRelease: false)
+                bundleID: "com.example.app", appStoreVersionID: "v", automaticRelease: false, phasedRelease: false, build: .alreadyAttached)
         }
 
         #expect(failed.phase == .resolveVersion)
@@ -344,7 +347,8 @@ struct ReleaseHardeningTests {
         let failed = try await failure {
             _ = try await AppStoreReleaseService(client: makeClient(responses: [.error(statusCode: status, body: "no")]))
                 .submitForReview(
-                    bundleID: "com.example.app", appStoreVersionID: "v", automaticRelease: false, phasedRelease: false)
+                    bundleID: "com.example.app", appStoreVersionID: "v", automaticRelease: false, phasedRelease: false,
+                    build: .alreadyAttached)
         }
 
         guard case .apiError(let code, _) = failed.ascError else {

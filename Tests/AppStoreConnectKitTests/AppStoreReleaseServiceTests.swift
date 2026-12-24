@@ -131,6 +131,7 @@ struct AppStoreReleaseServiceTests {
             bundleID: "com.example.app",
             automaticRelease: false,
             phasedRelease: false,
+            build: .alreadyAttached,
             resolveVersionString: { "3.0.0" }
         )
         #expect(result.appStoreVersionID == "ver-9")
@@ -160,7 +161,7 @@ struct AppStoreReleaseServiceTests {
             bundleID: "com.example.app",
             automaticRelease: false,
             phasedRelease: false,
-            buildID: "build-7",
+            build: .attach(buildID: "build-7"),
             resolveVersionString: { "3.0.0" }
         )
 
@@ -191,6 +192,7 @@ struct AppStoreReleaseServiceTests {
             bundleID: "com.example.app",
             automaticRelease: true,
             phasedRelease: true,
+            build: .alreadyAttached,
             resolveVersionString: { "3.1.0" }
         )
         #expect(result.reviewSubmissionID == "sub-99")
@@ -216,6 +218,7 @@ struct AppStoreReleaseServiceTests {
             bundleID: "com.example.app",
             automaticRelease: false,
             phasedRelease: false,
+            build: .alreadyAttached,
             resolveVersionString: {
                 resolveCalled.mutate { $0 += 1 }
                 return "4.0.0"
