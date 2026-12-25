@@ -11,10 +11,11 @@ import SwiftyShell
 /// `/v1/builds` REST endpoint does not support `CREATE`; all actual IPA uploads
 /// must go through altool / Transporter.
 ///
-/// **Key file placement:** `altool --apiKey` looks for the p8 key at
-/// `~/.appstoreconnect/private_keys/AuthKey_<KEY_ID>.p8`. If the key isn't
-/// already there, this service writes it for the duration of the upload and
-/// removes it on completion.
+/// **API key file:** `altool` reads the signing key from a file. The service writes it to a private
+/// temporary directory for each upload, passes that directory in `API_PRIVATE_KEYS_DIR`, and deletes
+/// it when `altool` exits, before waiting for the build. It does not read or write
+/// `~/.appstoreconnect/private_keys`. If the process is killed while `altool` runs, the next upload
+/// by the same user with the same temporary directory deletes what was left.
 ///
 /// This type is macOS-only because it shells out to `xcrun altool`.
 public struct IPAUploadService: Sendable {
@@ -86,56 +87,14 @@ public struct IPAUploadService: Sendable {
             )
         }
 
-        let keyID = credentials.keyID
-        let issuerID = credentials.issuerID
-        let keyData = credentials.privateKeyData
-
         logger.info("Uploading IPA '\(ipaURL.lastPathComponent)' for bundle ID '\(bundleID)'")
 
         // Everything that can fail without the upload is done before it.
         let target = resolveBuildID ? try await uploadTarget(ipaURL: ipaURL, bundleID: bundleID, shell: shell) : nil
 
-        // altool looks for the p8 key at ~/.appstoreconnect/private_keys/AuthKey_<KEY_ID>.p8.
-        // Stage it there if it isn't already present. The key grants full ASC API
-        // access for the team, so restrict it to the owning user (0700 dir, 0600 file).
-        let keyDir = shell.homeDirectory
-            .appendingPathComponent(".appstoreconnect/private_keys", isDirectory: true)
-        try FileManager.default.createDirectory(
-            at: keyDir,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
-        let standardKeyPath = keyDir.appendingPathComponent("AuthKey_\(keyID).p8")
-        let wroteKey = !FileManager.default.fileExists(atPath: standardKeyPath.path)
-        if wroteKey {
-            logger.debug("Writing p8 key to standard altool location: \(standardKeyPath.path)")
-            try keyData.write(to: standardKeyPath, options: [.atomic])
-            try FileManager.default.setAttributes(
-                [.posixPermissions: 0o600],
-                ofItemAtPath: standardKeyPath.path
-            )
-        }
-        defer {
-            if wroteKey {
-                logger.debug("Removing staged p8 key from altool location")
-                try? FileManager.default.removeItem(at: standardKeyPath)
-            }
-        }
-
         // Anything App Store Connect received before this moment is an earlier upload.
         let uploadStarted = Date()
-        logger.info("Running xcrun altool --upload-app")
-        do {
-            _ = try await Altool(context: shell)
-                .uploadApp(ipaPath: ipaURL.path, platform: "ios", apiKey: keyID, apiIssuer: issuerID)
-                .run()
-        } catch ShellError.exitFailure(_, let shellOutput) {
-            let detail = shellOutput.stderr.isEmpty ? shellOutput.stdout : shellOutput.stderr
-            throw ASCError.uploadFailed(
-                asset: ipaURL.lastPathComponent,
-                reason: "altool upload failed (exit \(shellOutput.exitCode)): \(detail)"
-            )
-        }
+        try await runAltool(ipaURL: ipaURL, credentials: credentials, shell: shell)
 
         guard let target else {
             logger.info("altool upload completed; skipping App Store Connect build lookup")
@@ -150,6 +109,30 @@ public struct IPAUploadService: Sendable {
     }
 
     // MARK: - Private Helpers
+
+    /// Uploads with `altool`. The key is on disk only until this returns.
+    private func runAltool(ipaURL: URL, credentials: ASCCredentials, shell: ShellContext) async throws {
+        let root = shell.temporaryDirectory
+        StagedAPIKey.removeAbandoned(in: root)
+        let key = try StagedAPIKey(keyID: credentials.keyID, data: credentials.privateKeyData, root: root)
+        defer { key.remove() }
+
+        logger.info("Running xcrun altool --upload-app")
+        do {
+            _ = try await Altool(context: shell)
+                .uploadApp(
+                    ipaPath: ipaURL.path, platform: "ios", apiKey: credentials.keyID, apiIssuer: credentials.issuerID,
+                    privateKeysDirectory: key.directory.path
+                )
+                .run()
+        } catch ShellError.exitFailure(_, let shellOutput) {
+            let detail = shellOutput.stderr.isEmpty ? shellOutput.stdout : shellOutput.stderr
+            throw ASCError.uploadFailed(
+                asset: ipaURL.lastPathComponent,
+                reason: "altool upload failed (exit \(shellOutput.exitCode)): \(detail)"
+            )
+        }
+    }
 
     /// How far App Store Connect's clock may trail this machine's when judging whether a build is from this upload.
     private static let clockTolerance: TimeInterval = 300
@@ -321,11 +304,11 @@ private struct UploadedBuilds: Codable, Sendable {
 }
 
 extension ShellContext {
-    fileprivate var homeDirectory: URL {
-        if let home = environment["HOME"], !home.isEmpty {
-            return URL(fileURLWithPath: home, isDirectory: true)
+    fileprivate var temporaryDirectory: URL {
+        if let directory = environment["TMPDIR"], !directory.isEmpty {
+            return URL(fileURLWithPath: directory, isDirectory: true)
         }
-        return FileManager.default.homeDirectoryForCurrentUser
+        return FileManager.default.temporaryDirectory
     }
 }
 #endif

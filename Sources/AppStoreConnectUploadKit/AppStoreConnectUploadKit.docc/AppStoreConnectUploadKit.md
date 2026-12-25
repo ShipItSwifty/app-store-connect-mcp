@@ -33,12 +33,20 @@ SwiftyShell as a direct package dependency and add its library product to your t
 
 ### Private key lifecycle
 
-For `altool`, the service stages the key at
-`~/.appstoreconnect/private_keys/AuthKey_<KEY_ID>.p8`, using a 0700 directory and
-a 0600 file. It removes a key it created when the upload method exits, including
-normal error paths. An existing key is left untouched and used by `altool`; ensure
-it matches the supplied credentials. Process termination can prevent cleanup.
-The shell's `HOME` environment value determines the staging home when supplied.
+`altool` reads the signing key from a file. For each upload the service writes
+`AuthKey_<KEY_ID>.p8` to a new temporary directory, using a 0700 directory and a 0600
+file, and passes the directory to `altool` in `API_PRIVATE_KEYS_DIR`. It deletes the
+directory when `altool` exits, also on failure or task cancellation, and before it waits
+for the build. It does not read or write `~/.appstoreconnect/private_keys`.
+
+A process that is killed, or that ends on a signal it does not handle, cannot delete its
+copy. A later upload deletes such copies from its temporary directory once they are a minute
+old, and leaves those a running upload holds a lock on. The shell's `TMPDIR` environment value sets the temporary
+directory when supplied.
+
+Version 0.7.0 and earlier staged the key at
+`~/.appstoreconnect/private_keys/AuthKey_<KEY_ID>.p8`. If one of their uploads was
+interrupted, delete that file yourself unless you put it there.
 
 ### Build visibility
 
