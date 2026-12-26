@@ -634,19 +634,9 @@ Raise the floor as coverage climbs; don't lower it without a deliberate reason.
 
 ## Releasing
 
-Releases are tag-driven. First set `ASCMCPVersion.current` and the plugin's
-`plugin.json` `version` to the release version; then push a bare-SemVer tag (no `v`
-prefix) on `main`:
-
-```bash
-git tag 0.5.0
-git push origin 0.5.0
-```
-
-`.github/workflows/release.yml` then builds and smoke-tests the `app-store-connect-mcp`
-binaries (macOS universal + Linux), stamps the version, generates notes from the merged
-pull requests, and publishes a GitHub Release with the artifacts and checksums. See
-[guides/development.md](guides/development.md#releasing) for the full checklist.
+Commits and PR titles follow [Conventional Commits](https://www.conventionalcommits.org).
+Release Please keeps a release PR open with the next version; merging it tags that version and
+publishes the release. See `CLAUDE.md` for the types.
 
 ## License
 
