@@ -5,7 +5,7 @@
 **Requires Swift 6.3+** (macOS 26+ / Linux).
 
 ```swift
-.package(url: "https://github.com/ShipItSwifty/app-store-connect-mcp.git", .upToNextMinor(from: "0.7.0")),
+.package(url: "https://github.com/ShipItSwifty/app-store-connect-mcp.git", .upToNextMinor(from: "0.7.1")),
 ```
 
 ```swift
