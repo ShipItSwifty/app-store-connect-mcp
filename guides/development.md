@@ -49,28 +49,16 @@ Raise the floor as coverage climbs; don't lower it without a deliberate reason.
 
 ## Releasing
 
-Releases are tag-driven. Before tagging, update both
-`plugins/app-store-connect/.claude-plugin/plugin.json` and `ASCMCPVersion.current`
-in `Sources/AppStoreConnectMCPServer/Entry.swift` to the release version. Run tests,
-the coverage gate, format lint, the plugin check (`python3 scripts/check-plugin.py`),
-the documentation build, and the downstream consumer check above.
+Commits and PR titles follow [Conventional Commits](https://www.conventionalcommits.org); the types
+are listed in `CLAUDE.md`.
 
-The release workflow rejects a plugin version that does not match the tag. The
-binary version is also stamped from the tag during archive builds. Keep migration
-notes and user-facing changes in PR descriptions for generated release notes.
+After `Build & Test` passes on `main`, `release-please.yml` opens or updates a release PR when there
+is something to release. Merge that PR to release: Release Please sets the version in `plugin.json`
+and `Entry.swift`, tags it without a `v` prefix and writes the release notes, then `release.yml`
+builds, smoke-tests and attaches the macOS universal and Linux binaries with their checksums.
 
-Push a new bare-SemVer tag (no `v` prefix) on `main`:
+GitHub starts no workflows for a PR that Release Please opens with `GITHUB_TOKEN`, so the release PR
+shows no checks. It changes only version numbers, on top of a commit that passed.
 
-```bash
-git tag 0.5.0
-git push origin 0.5.0
-```
-
-`.github/workflows/release.yml` then builds the `app-store-connect-mcp` binaries
-(macOS universal + Linux), checks the macOS binary's linked libraries, runs the stdio
-and HTTP smoke tests on both, stamps the version, generates notes from the merged pull
-requests, and publishes a GitHub Release with the artifacts and checksums.
-
-If the intended tag already exists, inspect its commit before releasing. Fixes
-committed after a tag are not included in it. Use a new version for an already
-published release rather than moving its tag.
+To rebuild the binaries of an existing tag, run the `Release` workflow by hand with that tag. Never
+move a published tag: release a new version instead.

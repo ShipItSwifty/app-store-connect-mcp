@@ -21,14 +21,23 @@ fails CI and the release when the binary links anything outside `/usr/lib` and `
 
 ## Conventions
 
-- **Tags and versions are bare SemVer — never a `v` prefix.** `0.2.0`, not `v0.2.0`.
-  This applies to git tags, GitHub releases, and SwiftPM `from:` pins.
 - **Commit straight to `main`**; no feature branches for routine work.
-- **No `CHANGELOG.md`.** Release notes are generated per tag by `release.yml`.
-- Releases are tag-driven: pushing a `N.N.N` tag builds the macOS universal + Linux
-  binaries, stamps the version into `Entry.swift`, and publishes a GitHub Release.
-  `ASCMCPVersion.current` in the source must equal `plugin.json`'s `version` before
-  tagging (`scripts/check-plugin.py` fails otherwise); the workflow then rewrites it from the tag.
+
+## Commits, PR titles and releases
+
+- **Every commit subject and PR title is a Conventional Commit**: `type: summary` or
+  `type(scope): summary`, with `!` before the colon for a breaking change. This applies to commits
+  pushed straight to `main` too. The `Commit Messages` workflow fails anything else; check locally with
+  `scripts/check-commit-messages.sh "fix: summary"`.
+- **Types.** `feat` (new behavior, minor version), `fix` and `perf` (patch), `deps` (dependency
+  updates, patch; Dependabot uses it) and `revert` are released. `docs`, `chore`, `ci`, `build`,
+  `test`, `refactor` and `style` release nothing on their own. Before 1.0.0 a breaking change bumps
+  the minor version.
+- **Release Please does the releasing.** It keeps a release PR open with the next version; merging
+  that PR tags it and publishes the binaries. Do not edit version numbers, push tags or open a
+  version PR by hand, and do not update version numbers in docs for a release.
+- **Tags and versions are bare SemVer**, never with a `v` prefix.
+- **No `CHANGELOG.md`.** Notes are on each GitHub release.
 
 ## Checks before pushing
 
