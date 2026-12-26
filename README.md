@@ -134,10 +134,15 @@ whatever your own closure threw.
 #### `IPAUploadService` (macOS only)
 
 `/v1/builds` has no `CREATE`, so uploads go through `xcrun altool --upload-app`.
-`altool` reads the signing key from a fixed location, so **this service writes your
-`.p8` to `~/.appstoreconnect/private_keys/AuthKey_<KEY_ID>.p8`** (0700 dir, 0600 file)
-for the duration of the upload and removes it afterwards — unless a key was already
-there, in which case it is left untouched. The app lookup and the read of the IPA's version and
+`altool` reads the signing key from a file, so **this service writes your `.p8` to a private
+temporary directory** (0700 dir, 0600 file), points `altool` at it with `API_PRIVATE_KEYS_DIR`,
+and deletes it as soon as `altool` exits. It does not read or write
+`~/.appstoreconnect/private_keys`. A process killed while `altool` runs leaves the copy until a
+later upload by the same user, with the same `TMPDIR` and at least a minute on, removes it.
+Version 0.7.0 and earlier staged the key in `~/.appstoreconnect/private_keys`: if one of their
+uploads was interrupted, delete `AuthKey_<KEY_ID>.p8` there unless you put it there yourself.
+
+The app lookup and the read of the IPA's version and
 build number come first, so a problem with either uploads nothing. After `altool` exits, the service
 polls `/v1/builds` until the build from this upload appears.
 

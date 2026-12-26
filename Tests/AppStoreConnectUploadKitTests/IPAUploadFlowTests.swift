@@ -21,8 +21,9 @@ extension UploadKitTests {
             answer: @escaping UploadMockURLProtocol.Handler
         ) async throws -> IPAUploadService.Result {
             let client = makeAnsweringUploadClient(answer)
-            // Test keys are staged in a simulated home, never in the user's.
-            let shell = ShellContext(executor: executor, environment: ["HOME": ipa.directory.path])
+            // Test keys are staged in a scratch directory, never in the user's.
+            let shell = ShellContext(
+                executor: executor, environment: ["HOME": ipa.directory.path, "TMPDIR": ipa.directory.path])
             return try await IPAUploadService(client: client, pollMaxAttempts: attempts, pollDelaySeconds: 0)
                 .uploadIPA(at: ipa.url, bundleID: "com.example.app", credentials: credentials, shell: shell)
         }

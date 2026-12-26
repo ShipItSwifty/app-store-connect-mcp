@@ -22,9 +22,13 @@ extension UploadKitTests {
             return url
         }
 
-        /// Give only the mock shell a simulated home; never stage test keys in the user's home.
+        /// Give only the mock shell a simulated home and temporary directory, so test keys stay in them.
         private func mockShell(for ipa: URL, executor: any CommandExecutor) -> ShellContext {
-            ShellContext(executor: executor, environment: ["HOME": ipa.deletingLastPathComponent().path])
+            ShellContext(
+                executor: executor,
+                environment: [
+                    "HOME": ipa.deletingLastPathComponent().path, "TMPDIR": ipa.deletingLastPathComponent().path,
+                ])
         }
 
         private let credentials = ASCCredentials(

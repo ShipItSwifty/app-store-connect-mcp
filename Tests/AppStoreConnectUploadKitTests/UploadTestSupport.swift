@@ -11,6 +11,10 @@ struct FakeAltoolExecutor: CommandExecutor {
         altool = MockExecutor(stdout: "{}", exitCode: altoolExitCode)
     }
 
+    init(altool: MockExecutor) {
+        self.altool = altool
+    }
+
     func execute(_ command: Command, in context: ShellContext) async throws -> ShellOutput {
         if command.arguments.first == "altool" { return try await altool.execute(command, in: context) }
         return try await real.execute(command, in: context)
